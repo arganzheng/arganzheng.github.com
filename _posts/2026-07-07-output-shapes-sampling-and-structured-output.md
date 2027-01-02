@@ -148,7 +148,7 @@ flowchart TB
 
 Table: 两类要求在各模块里的处理与新增的状态
 
-**KV Cache 一行是空的**：不同的采样参数、不同的 grammar 产出的都是普通 token，KV 与 prefix cache 不用多加一个键。这和《请求形态的扩展》正好相反，那里 LoRA 和多模态都要往块哈希里加键。
+**KV Cache 一行是空的**：不同的采样参数、不同的 grammar 产出的都是普通 token，KV 与 prefix cache 不用多加一个键。这和《请求形态的扩展》正好相反，那里 LoRA 和多模态都要往 block hash 里加键。
 
 ### 5. 例子：采样一步的开销
 

@@ -12,7 +12,7 @@ updated: 2027-01-02
 
 > **版本说明**：实现以 vLLM v0.35.0（tag `4cc0dd4`）为准。算例都是注明假设的估算，不是实测。
 
-[《KV Cache》](/kv-cache-memory-core.html)里，Prefix Cache 复用的是还留在显存里的块。显存满了，最久没用的块就被驱逐，下次同样的前缀只能重算。[《PD 分离》](/prefill-decode-disaggregation.html)里，KV 第一次离开了产生它的实例，但交接完就结束，不留给别的请求。
+[《KV Cache》](/kv-cache-memory-core.html)里，Prefix Cache 复用的是还留在显存里的 block。显存满了，最久没用的 block 就被驱逐，下次同样的前缀只能重算。[《PD 分离》](/prefill-decode-disaggregation.html)里，KV 第一次离开了产生它的实例，但交接完就结束，不留给别的请求。
 
 本篇把这两件事接起来：KV 被赶出显存后放到 CPU 内存、磁盘或别的机器上，以后的请求、别的实例都能取回来用。
 
@@ -32,7 +32,7 @@ flowchart TB
         direction TB
         C2["<b>显存留不住时的三种处理（第二章）</b><br/>• 常驻、换出、丢弃重算<br/>• 例子：智能体等工具返回"]
         C3["<b>取回还是重算（第三章）</b><br/>• 四层存储各放什么<br/>• 2000 token 的前缀在每一层要取多久<br/>• 短前缀输在固定开销上"]
-        C4["<b>vLLM 怎样存、找、取（第四章）</b><br/>• 块算满就拷到 CPU<br/>• 从左往右逐块查，每块从近到远<br/>• 取回期间请求留在等待队列"]
+        C4["<b>vLLM 怎样存、找、取（第四章）</b><br/>• block 算满就拷到 CPU<br/>• 从左往右逐个 block 查，每个 block 从近到远<br/>• 取回期间请求留在等待队列"]
         C2 -- "换出要有地方放：放哪一层" --> C3
         C3 -- "取回更快时，由谁来做" --> C4
     end
@@ -50,7 +50,7 @@ flowchart TB
 
 - [第二章](#二显存留不住时的三种处理)比较三种处理办法各付什么代价；
 - [第三章](#三取回还是重算每一层要多久)把代价算成时间，得出每一层适合放什么；
-- [第四章](#四vllm-怎样存怎样找怎样取)跟着 8 块前缀走一遍 vLLM 的查找和取回；
+- [第四章](#四vllm-怎样存怎样找怎样取)跟着 8 个 block 的前缀走一遍 vLLM 的查找和取回；
 - [第五章](#五多个实例共享一份-kv)看副本怎样跨实例共享，路由怎样利用它。
 
 ### 2. 本文的章节安排
@@ -59,7 +59,7 @@ flowchart TB
 |---|---|---|
 | 二 | 显存留不住时的三种处理 | 常驻、换出、丢弃重算<br/>抢占和前缀驱逐各用哪一种 |
 | 三 | 取回还是重算：每一层要多久 | 四层存储的容量与带宽<br/>2000 token 的前缀在每一层的取回时间<br/>查找树与短前缀的固定开销 |
-| 四 | vLLM 怎样存、怎样找、怎样取 | 打开哪些参数，CPU 开多大<br/>什么时候拷出去<br/>一次工具调用前后，块在哪<br/>CPU 这一层在内存里长什么样<br/>8 块前缀的三次查找<br/>取回时请求的状态 |
+| 四 | vLLM 怎样存、怎样找、怎样取 | 打开哪些参数，CPU 开多大<br/>什么时候拷出去<br/>一次工具调用前后，block 在哪<br/>CPU 这一层在内存里长什么样<br/>8 个 block 的前缀查三次<br/>取回时请求的状态 |
 | 五 | 多个实例共享一份 KV | 哈希和配置要一致<br/>三种共享方式<br/>感知缓存的路由 |
 | 六 | 本文小结 |  |
 | 七 | 自测 | 5 道题 |
@@ -99,20 +99,20 @@ vLLM 里有两个场合会让 KV 离开显存，处理办法不同：
 
 | 场合 | 发生了什么 | vLLM 的处理 |
 |---|---|---|
-| **抢占** | 块不够了，正在生成的请求被请出去 | 丢弃重算（C）：归还全部块，`num_computed_tokens` 置 0 |
-| **前缀驱逐** | 请求早已结束，留着备用的块被新请求占用 | 默认丢弃；打开 KV offloading 后，块在驱逐之前已经有一份副本在 CPU（B） |
+| **抢占** | block 不够了，正在生成的请求被请出去 | 丢弃重算（C）：归还全部 block，`num_computed_tokens` 置 0 |
+| **前缀驱逐** | 请求早已结束，留着备用的 block 被新请求占用 | 默认丢弃；打开 KV offloading 后，block 在驱逐之前已经有一份副本在 CPU（B） |
 
 Table: vLLM 里 KV 离开显存的两个场合
 
 #### 2.1 抢占为什么选重算
 
-被抢占的请求归还了块，但这些块还在空闲队列里、哈希还在。请求很快被重新调度时，大部分前缀仍能命中，实际重算的很少。打开 offloading 后，已经拷出去的块也能在恢复时取回。和换出相比差多少，见[《Scheduler》](/scheduler-batch-and-fairness.html#54-为什么选重算)。
+被抢占的请求归还了 block，但这些 block 还在空闲队列里、哈希还在。请求很快被重新调度时，大部分前缀仍能命中，实际重算的很少。打开 offloading 后，已经拷出去的 block 也能在恢复时取回。和换出相比差多少，见[《Scheduler》](/scheduler-batch-and-fairness.html#54-为什么选重算)。
 
 #### 2.2 等工具的请求属于哪一种
 
 vLLM 没有「这个请求正在等工具」这种状态。模型输出工具调用后，这个请求就**结束**了；工具返回后，客户端带着更长的对话发来一个**新请求**。
 
-所以对 vLLM 来说，智能体的等待就是上表的第二种：旧请求留下的块还在不在，新请求能不能找到它们。每一块具体去了哪里，见[第四章第 2 节](#2-存块算满就拷不等到驱逐)的例子。
+所以对 vLLM 来说，智能体的等待就是上表的第二种：旧请求留下的 block 还在不在，新请求能不能找到它们。每个 block 具体去了哪里，见[第四章第 2 节](#2-存block-算满就拷不等到驱逐)的例子。
 
 ## 三、取回还是重算：每一层要多久
 
@@ -236,7 +236,7 @@ vllm serve meta-llama/Meta-Llama-3-70B-Instruct \
   --kv-offloading-size 800      # GiB，8 个 Worker 合计
 ```
 
-**开多大**：要比 8 张卡的 KV 池加起来还大。块一写满就拷到 CPU，CPU 比显存小的话，里面放的就是显存里已有的那些块，多不出命中。代入这个例子：
+**开多大**：要比 8 张卡的 KV 池加起来还大。block 一写满就拷到 CPU，CPU 比显存小的话，里面放的就是显存里已有的那些 block，多不出命中。代入这个例子：
 
 1. 显存里的 KV 池：每张卡约 50 GiB，8 张共 400 GiB，能放 400 GiB ÷ 320 KiB ≈ 131 万个 token；
 2. CPU 开 800 GiB：能放 800 GiB ÷ 320 KiB ≈ 262 万个 token；
@@ -276,11 +276,11 @@ Table: 三种 offloading 配置
 
 `TieringOffloadingSpec` 里只有 CPU 这一层能和显存直接交换，二级层的数据都要先到 CPU。
 
-### 2. 存：块算满就拷，不等到驱逐
+### 2. 存：block 算满就拷，不等到驱逐
 
 #### 2.1 什么时候拷，由谁来拷
 
-一个块写满之后，connector 就安排一次异步拷贝，把它复制到 CPU。这时显存里的那份仍在正常使用。配了二级层时，CPU 那份写完，再往下存一份。存是往下走，取是往上走，一共四种搬运：
+一个 block 写满之后，connector 就安排一次异步拷贝，把它复制到 CPU。这时显存里的那份仍在正常使用。配了二级层时，CPU 那份写完，再往下存一份。存是往下走，取是往上走，一共四种搬运：
 
 ![KV 在显存、CPU 内存和二级层之间的四次搬运，以及各由谁动手](/img/in-post/tiered-and-shared-kv-cache-dataflow.svg)
 
@@ -292,45 +292,45 @@ Table: 三种 offloading 配置
 
 #### 2.2 为什么不等到驱逐时再拷
 
-驱逐发生在新请求要用这块显存的时候。那时再搬，新请求就要等旧块搬完。提前拷好，驱逐时直接覆盖。偶尔这一块还没拷完就要分给别人，Worker 会先等它拷完再覆盖。
+驱逐发生在新请求要用这块显存的时候。那时再搬，新请求就要等旧 block 搬完。提前拷好，驱逐时直接覆盖。偶尔这个 block 还没拷完就要分给别人，Worker 会先等它拷完再覆盖。
 
-#### 2.3 哪些块会存
+#### 2.3 哪些 block 会存
 
-- **只存 prompt 的块**（`offload_prompt_only` 默认为 `true`）。模型生成的那部分不存。多轮对话里，上一轮的回答会成为下一轮 prompt 的一部分，那时才会存；
+- **只存 prompt 的 block**（`offload_prompt_only` 默认为 `true`）。模型生成的那部分不存。多轮对话里，上一轮的回答会成为下一轮 prompt 的一部分，那时才会存；
 - **CPU 层满了按 LRU 淘汰**（`eviction_policy`，默认 `lru`，可换 `arc`）。上层如果知道某段 KV 一会儿还要用，可以请引擎多留一段时间，见[《Serving Infra 的下一站》](/from-inference-engine-to-ai-serving-os.html#2-kv-hints告诉引擎这段-kv-还要不要用)。
 
-#### 2.4 例子：一次工具调用前后，块在哪
+#### 2.4 例子：一次工具调用前后，block 在哪
 
-请求 1 的 prompt 占 4 块（`b0` 到 `b3`），输出的工具调用写满了第 5 块 `b4`。工具返回后，请求 2 带着全部对话再来：
+请求 1 的 prompt 占 4 个 block（`b0` 到 `b3`），输出的工具调用写满了第 5 个 block `b4`。工具返回后，请求 2 带着全部对话再来：
 
-![一次工具调用前后，5 个块在显存和 CPU 内存里的变化](/img/in-post/tiered-and-shared-kv-cache-tool-call-blocks.svg)
+![一次工具调用前后，5 个 block 在显存和 CPU 内存里的变化](/img/in-post/tiered-and-shared-kv-cache-tool-call-blocks.svg)
 
 **说明**：
 
-- **② 请求 1 结束**，块变成空闲，内容和哈希都还在，这时来的请求可以直接命中。
-- **③ 等待期间**，别的请求来要显存。同一个请求的块从尾部开始让出，所以先丢的是 `b4`、`b3`、`b2`。
+- **② 请求 1 结束**，block 变成空闲，内容和哈希都还在，这时来的请求可以直接命中。
+- **③ 等待期间**，别的请求来要显存。同一个请求的 block 从尾部开始让出，所以先丢的是 `b4`、`b3`、`b2`。
 - **④ 请求 2 到来**，`b0`、`b1` 在显存命中，`b2`、`b3` 从 CPU 搬回来，只有 `b4` 和新增的 `b5` 要算。没有打开 offloading 的话，`b2`、`b3` 也要重算。
 
 #### 2.5 CPU 这一层在内存里长什么样
 
-把上面第 ④ 步停在搬运的那一刻，看 `b2` 是怎样被找到、又怎样分给两张卡的。一块 64 个 token，按每 token 320 KiB 算是 20 MiB：
+把上面第 ④ 步停在搬运的那一刻，看 `b2` 是怎样被找到、又怎样分给两张卡的。一个 block 64 个 token，按每 token 320 KiB 算是 20 MiB：
 
-![CPU 这一层的内存：查找表给出行号，共享内存一行一块，两个 Worker 各搬自己那一片](/img/in-post/tiered-and-shared-kv-cache-cpu-tier-memory.svg)
+![CPU 这一层的内存：查找表给出行号，共享内存一行一个 block，两个 Worker 各搬自己那一片](/img/in-post/tiered-and-shared-kv-cache-cpu-tier-memory.svg)
 
 **说明**：
 
-- **查找表**在 EngineCore 进程里，键是块哈希，值是一个 `ChunkStatus`。`chunk_id` 是这一块在共享内存的第几行；`ref_cnt` 是有几次搬运正在读它；`lease` 是 `lease_cnt`，上层请求多留一会儿时才大于 0，淘汰时尽量先让别的块走。
-- **共享内存**放在 `/dev/shm`，EngineCore 和各个 Worker 映射的是同一块。它按行切开，一行放一块，行内按 Worker 分片。
-- **显存这边**，`b2` 原来的位置已经给了别人，所以调度器分了一个新块 41。两张卡用同一个块号，各自搬各自的一片。
+- **查找表**在 EngineCore 进程里，键是 block hash，值是一个 `ChunkStatus`。`chunk_id` 是这个 block 在共享内存的第几行；`ref_cnt` 是有几次搬运正在读它；`lease` 是 `lease_cnt`，上层请求多留一会儿时才大于 0，淘汰时尽量先让别的 block 走。
+- **共享内存**放在 `/dev/shm`，EngineCore 和各个 Worker 映射的是同一块。它按行切开，一行放一个 block，行内按 Worker 分片。
+- **显存这边**，`b2` 原来的位置已经给了别人，所以调度器分了一个新 block 41。两张卡用同一个 block id，各自搬各自的一片。
 - **搬完以后**，`b2`、`b3` 的 `ref_cnt` 回到 0，又可以被淘汰；CPU 这份副本不会因为取过一次就删掉。
 
-### 3. 找：从左往右，一块一块查
+### 3. 找：从左往右，逐个 block 查
 
-#### 3.1 每一块从近到远查
+#### 3.1 每个 block 从近到远查
 
-一个新请求进来，调度器先查显存里的 Prefix Cache，再问 connector：「在这之后，你还能提供多少 token？」对应的方法是 `get_num_new_matched_tokens()`。下图是一个请求的 8 块前缀：
+一个新请求进来，调度器先查显存里的 Prefix Cache，再问 connector：「在这之后，你还能提供多少 token？」对应的方法是 `get_num_new_matched_tokens()`。下图是一个请求的 8 个 block 的前缀：
 
-![一次前缀查找：8 块分别落在 GPU 显存、CPU 内存、磁盘和未命中](/img/in-post/tiered-and-shared-kv-cache-lookup-walk.svg)
+![一次前缀查找：8 个 block 分别落在 GPU 显存、CPU 内存、磁盘和未命中](/img/in-post/tiered-and-shared-kv-cache-lookup-walk.svg)
 
 **说明**：
 
@@ -339,22 +339,22 @@ Table: 三种 offloading 配置
 - `b5` 只在磁盘上，要先搬到 CPU，才能搬进显存；
 - `b6` 哪一层都没有，查找到此为止。`b7` 即使某一层有，也用不上，因为前缀必须从头连续。
 
-#### 3.2 一块的查找有四种结果
+#### 3.2 一个 block 的查找有四种结果
 
-调度器在每一步里查找，不能停下来等磁盘。所以二级层的查找也放到后台，当时没有答案，就先返回「还不知道」。于是一块有四种结果：
+调度器在每一步里查找，不能停下来等磁盘。所以二级层的查找也放到后台，当时没有答案，就先返回「还不知道」。于是一个 block 有四种结果：
 
 | 结果 | 含义 | 接下来 |
 |---|---|---|
-| `HIT` | 在 CPU 里，能取 | 计数加 1，查下一块 |
-| `HIT_PENDING` | 找到了，正在写进 CPU | 计数加 1，查下一块，但这次不给结论 |
-| `RETRY` | 二级层还没查完 | 继续查后面的块，让它们也开始查；这次不给结论 |
+| `HIT` | 在 CPU 里，能取 | 计数加 1，查下一个 block |
+| `HIT_PENDING` | 找到了，正在写进 CPU | 计数加 1，查下一个 block，但这次不给结论 |
+| `RETRY` | 二级层还没查完 | 继续查后面的 block，让它们也开始查；这次不给结论 |
 | `MISS` | 哪一层都没有 | 停下 |
 
-Table: 一块的四种查找结果
+Table: 一个 block 的四种查找结果
 
-对应的代码很短。只要有一块「还没好」，整次查找就返回 `None`：
+对应的代码很短。只要有一个 block「还没好」，整次查找就返回 `None`：
 
-```python title="逐块查找的循环（简化）"
+```python title="逐个 block 查找的循环（简化）"
 # vllm/distributed/kv_transfer/kv_connector/v1/offloading/scheduler.py
 # OffloadingConnectorScheduler._maximal_prefix_lookup
 hit_count, defer_lookup = 0, False
@@ -367,7 +367,7 @@ for key in keys:
         case LookupResult.RETRY:
             defer_lookup = True
         case LookupResult.MISS:
-            break                         # 跳出整个 for 循环，后面的块不再查
+            break                         # 跳出整个 for 循环，后面的 block 不再查
 return None if defer_lookup else hit_count
 ```
 
@@ -377,25 +377,25 @@ return None if defer_lookup else hit_count
 
 | 返回 | 含义 | 请求怎样 |
 |---|---|---|
-| `None` | 二级层还没查完，或者有块还在往 CPU 搬 | 留在等待队列，调度器先看下一个请求，以后再问 |
+| `None` | 二级层还没查完，或者有 block 还在往 CPU 搬 | 留在等待队列，调度器先看下一个请求，以后再问 |
 | `0` | 别处也没有 | 按普通请求 prefill |
-| 大于 0 | CPU 里有这么多 token 可取 | 分好显存块，状态变为 `WAITING_FOR_REMOTE_KVS`，后台开始搬 |
+| 大于 0 | CPU 里有这么多 token 可取 | 分好显存 block，状态变为 `WAITING_FOR_REMOTE_KVS`，后台开始搬 |
 
 Table: connector 的查找结果怎样影响请求
 
-#### 4.2 例子：8 块前缀，查了三次
+#### 4.2 例子：8 个 block 的前缀，查了三次
 
-沿用上面的 8 块前缀，`b0`、`b1` 在显存，`b2` 到 `b4` 在 CPU，`b5` 在磁盘：
+沿用上面的 8 个 block 的前缀，`b0`、`b1` 在显存，`b2` 到 `b4` 在 CPU，`b5` 在磁盘：
 
-![同一个请求的三次查找：每次各块的结果，以及两次之间后台在做什么](/img/in-post/tiered-and-shared-kv-cache-three-lookups.svg)
+![同一个请求的三次查找：每次每个 block 的结果，以及两次之间后台在做什么](/img/in-post/tiered-and-shared-kv-cache-three-lookups.svg)
 
 1. **第 1 次查找**：`b5` 到 `b7` 不在 CPU，要去磁盘上查，还没有答案，返回 `None`。请求留在队列；
 2. **第 2 次查找**：查到 `b5` 有文件，开始往 CPU 搬；`b6` 没有，到此为止。`b5` 还没搬完，仍然返回 `None`；
-3. **第 3 次查找**：`b5` 到了 CPU，`b2` 到 `b5` 都能取，返回 4 块；
-4. **搬进显存**：调度器分配显存块，请求进入 `WAITING_FOR_REMOTE_KVS`，4 块从 CPU 异步搬进来；
+3. **第 3 次查找**：`b5` 到了 CPU，`b2` 到 `b5` 都能取，返回 4 个 block；
+4. **搬进显存**：调度器分配显存 block，请求进入 `WAITING_FOR_REMOTE_KVS`，4 个 block 从 CPU 异步搬进来；
 5. **开始算**：搬完后请求重新可调度，从 `b6` 开始 prefill。
 
-如果 8 块都在显存和 CPU 里，第 1 次查找就有结论，不用等。
+如果 8 个 block 都在显存和 CPU 里，第 1 次查找就有结论，不用等。
 
 #### 4.3 等待的代价由谁付
 
@@ -411,7 +411,7 @@ Table: connector 的查找结果怎样影响请求
 
 #### 1.1 键由内容决定
 
-块的键是从头到这一块的链式哈希（[《KV Cache》第四章](/kv-cache-memory-core.html#四prefix-cache命中怎么找谁先被驱逐)），由内容决定。两个实例处理同一段 prompt，会算出同一串键。所以磁盘上的文件直接用哈希命名，另一个实例按同样的名字去找就行。
+block 的键是从头到这个 block 的链式哈希（[《KV Cache》第四章](/kv-cache-memory-core.html#四prefix-cache命中怎么找谁先被驱逐)），由内容决定。两个实例处理同一段 prompt，会算出同一串键。所以磁盘上的文件直接用哈希命名，另一个实例按同样的名字去找就行。
 
 以 `fs` 为例，三个实例挂同一个目录：
 
@@ -419,36 +419,36 @@ Table: connector 的查找结果怎样影响请求
 
 **说明**：
 
-- **目录名是「模型名 + 配置摘要」**，摘要由数据类型、块大小、并行方式等算出来。配置一样，才会走到同一个目录。
-- **一块一个文件**，里面依次放着各个 Worker 的片。TP = 2 时，KV Head 分成两半，一个文件就是两片。
-- **实例 C 是 TP = 4**，它的一块是四片，和 A 的文件对不上，所以分到另一个目录。
+- **目录名是「模型名 + 配置摘要」**，摘要由数据类型、block size、并行方式等算出来。配置一样，才会走到同一个目录。
+- **一个 block 一个文件**，里面依次放着各个 Worker 的片。TP = 2 时，KV Head 分成两半，一个文件就是两片。
+- **实例 C 是 TP = 4**，它的一个 block 是四片，和 A 的文件对不上，所以分到另一个目录。
 
 #### 1.2 要共享，哈希和配置都要一致
 
 - **哈希一致**：默认的 sha256 类算法，链头的起始值是固定的。换成 `xxhash` 这类算法时起始值随进程随机，要给每个实例设同一个 `PYTHONHASHSEED`；
-- **配置一致**：模型、数据类型、块大小、并行方式，任何一项不同，就各存各的。
+- **配置一致**：模型、数据类型、block size、并行方式，任何一项不同，就各存各的。
 
-并行度不同也想共享，可以打开 `canonical_layout`，存的是切分之前的完整块。TP=2 和 TP=4 的实例就能读同一份，代价是每次存取多一次拆拼。
+并行度不同也想共享，可以打开 `canonical_layout`，存的是切分之前的完整 block。TP=2 和 TP=4 的实例就能读同一份，代价是每次存取多一次拆拼。
 
 ### 2. 三种共享方式
 
 | 二级层 | 副本放在哪 | 怎样知道去哪取 | 适合 |
 |---|---|---|---|
-| `fs` | 共享文件系统的一个目录 | 按块哈希拼出文件名 | 几个实例挂同一块存储，最容易搭 |
-| `obj` | 对象存储 | 按块哈希拼出对象名 | 副本要保留很久、跨机房 |
+| `fs` | 共享文件系统的一个目录 | 按 block hash 拼出文件名 | 几个实例挂同一块存储，最容易搭 |
+| `obj` | 对象存储 | 按 block hash 拼出对象名 | 副本要保留很久、跨机房 |
 | `p2p` | 各实例自己的 CPU 内存，通过 RDMA 互取 | 路由在每个请求的 `kv_transfer_params` 里写 `remote_kv_source`，指明去哪个实例取；没写就当没有 | 副本很热、要快，不想多维护一套存储 |
 
 Table: `TieringOffloadingSpec` 的三种共享方式
 
-`p2p` 和另外两种不同，副本不在公共的地方，要先问再取。下面实例 B 收到一个 6 块前缀的请求，路由知道实例 A 有它的前几块：
+`p2p` 和另外两种不同，副本不在公共的地方，要先问再取。下面实例 B 收到一个请求，前缀有 6 个 block，路由知道实例 A 有它的前几个 block：
 
-![p2p 二级层：实例 B 问实例 A 有哪些块，A 把 4 块写进 B 的 CPU 内存，B 再搬进显存](/img/in-post/tiered-and-shared-kv-cache-p2p-fetch.svg)
+![p2p 二级层：实例 B 问实例 A 有哪些 block，A 把 4 个 block 写进 B 的 CPU 内存，B 再搬进显存](/img/in-post/tiered-and-shared-kv-cache-p2p-fetch.svg)
 
 **说明**：
 
 - **① 路由指明来源**。`remote_kv_source` 里有三项：`kv_request_id`、`remote_host`、`remote_port`。没写这一项，B 查 `p2p` 直接得到 `MISS`。
 - **②、③ 都在后台进行**，请求留在 B 的等待队列里，GPU 照常算别的请求。两个实例第一次通信要先握手，没握好之前也按 `MISS` 处理。
-- **③ 是 A 往 B 写**，不是 B 去读。A 只查自己的 CPU 内存，显存里有、CPU 里没有的块不算。
+- **③ 是 A 往 B 写**，不是 B 去读。A 只查自己的 CPU 内存，显存里有、CPU 里没有的 block 不算。
 
 每个二级层可以单独设 `access_mode`。例如让一个实例只写（`write`），提前把公共文档的 KV 算好放进共享目录，其他实例只读（`read`）。
 
@@ -474,9 +474,9 @@ Table: 把同一个请求发给三个实例，各要多久（排队时间为示�
 
 这种路由叫 **cache-aware scheduling（感知缓存的调度）**。PD 分离时，P 和 D 要各选一次，见[《PD 分离》](/prefill-decode-disaggregation.html#五系统如何协同从单请求正确到集群高效)；集群里由谁来做这个选择，见[《Serving Infra 的下一站》](/from-inference-engine-to-ai-serving-os.html#2-选实例一起算排队取回和重算)。
 
-#### 3.2 路由怎样知道每块在哪
+#### 3.2 路由怎样知道每个 block 在哪
 
-路由在 vLLM 外面，它要知道每个实例有哪些块。vLLM 可以用 `--kv-events-config` 打开 KV 事件：存入一块发 `BlockStored`，去掉一块发 `BlockRemoved`，都带上块哈希和所在的层（`GPU`、`CPU` 或 `STORAGE`）。路由订阅这些事件，就能维护一份全局索引。
+路由在 vLLM 外面，它要知道每个实例有哪些 block。vLLM 可以用 `--kv-events-config` 打开 KV 事件：存入一个 block 发 `BlockStored`，去掉一个 block 发 `BlockRemoved`，都带上 block hash 和所在的层（`GPU`、`CPU` 或 `STORAGE`）。路由订阅这些事件，就能维护一份全局索引。
 
 以实例 1 的 `b0` 为例，从写满到被显存挤掉，路由会收到这些事件：
 
@@ -488,14 +488,14 @@ Table: 把同一个请求发给三个实例，各要多久（排队时间为示�
 | 显存里的 `b0` 被驱逐 | `BlockRemoved`，`GPU` | CPU、磁盘 |
 | CPU 里的 `b0` 被淘汰 | `BlockRemoved`，`CPU` | 磁盘 |
 
-Table: 跟着一块 KV 看路由收到的事件
+Table: 跟着一个 block 的 KV 看路由收到的事件
 
 到最后一行，实例 1 仍能从磁盘取回 `b0`，但要多花时间。路由按所在的层估取回时间，就会把它排在显存里还有 `b0` 的实例后面。
 
 **说明**：
 
 - **`STORAGE` 这一层要另外打开**：在 `fs`、`obj` 自己的配置里写 `enable_kv_events: true`。它只报存入，不报去掉；`p2p` 没有这个选项。
-- **CPU 层的事件默认只有块哈希**，`token_ids` 是空的。路由需要 token 内容时，打开 `self_describing_kv_events`。
+- **CPU 层的事件默认只有 block hash**，`token_ids` 是空的。路由需要 token 内容时，打开 `self_describing_kv_events`。
 
 除了命中和负载，实际的路由还会考虑会话粘性（同一会话尽量去同一实例）、网络拓扑，以及热前缀要不要多放几份。
 
@@ -503,9 +503,9 @@ Table: 跟着一块 KV 看路由收到的事件
 
 - **三种处理**：显存留不住的 KV 可以常驻、换出或丢弃重算。等待越长、上下文越长，换出越合算。vLLM 抢占时丢弃重算；前缀被驱逐时默认也丢弃，打开 KV offloading 后在 CPU 留有副本。
 - **取回还是重算**：Llama-3-70B 在 8 张 H100 上，2000 token 的前缀重算约 89 ms，从 CPU 取约 1.3 ms，从远端内存取约 13 ms，从单块 SSD 取约 94 ms。短前缀输在固定开销上。
-- **存**：块写满就异步拷到 CPU，驱逐时不用再搬。默认只存 prompt 的块。只有 CPU 一层时，容量要大过各卡 KV 池的总和，否则只是显存的镜像。
-- **找和取**：从左往右逐块查，第一块哪里都没有就停。磁盘上的块要先在后台查到、再搬到 CPU，这期间查找返回 `None`，请求留在队列；从 CPU 往显存搬时，请求处于 `WAITING_FOR_REMOTE_KVS`，GPU 照常算别的请求。
-- **共享**：键是内容哈希，配置一致的实例能读同一份副本。路由把命中量、取回时间和排队时间一起算，KV 事件告诉它每块在哪。
+- **存**：block 写满就异步拷到 CPU，驱逐时不用再搬。默认只存 prompt 的 block。只有 CPU 一层时，容量要大过各卡 KV 池的总和，否则只是显存的镜像。
+- **找和取**：从左往右逐个 block 查，第一个 block 哪里都没有就停。磁盘上的 block 要先在后台查到、再搬到 CPU，这期间查找返回 `None`，请求留在队列；从 CPU 往显存搬时，请求处于 `WAITING_FOR_REMOTE_KVS`，GPU 照常算别的请求。
+- **共享**：键是内容哈希，配置一致的实例能读同一份副本。路由把命中量、取回时间和排队时间一起算，KV 事件告诉它每个 block 在哪。
 - 再往前一步，上层要能告诉引擎一段 KV 还用不用、该留多久，见[《Serving Infra 的下一站》](/from-inference-engine-to-ai-serving-os.html#四管理内存kv-留多久放在哪)。
 
 ## 七、自测
@@ -514,11 +514,11 @@ Table: 跟着一块 KV 看路由收到的事件
 
    <details markdown="1"><summary>答案</summary>
 
-   不会。输出工具调用后请求就结束了，它的块变成可驱逐的缓存。工具返回后是一个新请求。块没被挤掉时在显存命中；被挤掉了，要打开 `--kv-offloading-size`，从 CPU 的副本取回。上一轮生成的那部分默认没有存（`offload_prompt_only`），显存里没有时要重算。
+   不会。输出工具调用后请求就结束了，它的 block 变成可驱逐的缓存。工具返回后是一个新请求。block 没被挤掉时在显存命中；被挤掉了，要打开 `--kv-offloading-size`，从 CPU 的副本取回。上一轮生成的那部分默认没有存（`offload_prompt_only`），显存里没有时要重算。
 
    </details>
 
-2. 每 token 320 KiB、重算每 token 45 µs。一块顺序读 14 GB/s 的 SSD，取回比重算快吗？
+2. 每 token 320 KiB、重算每 token 45 µs。一个 block 顺序读 14 GB/s 的 SSD，取回比重算快吗？
 
    <details markdown="1"><summary>答案</summary>
 
@@ -526,19 +526,19 @@ Table: 跟着一块 KV 看路由收到的事件
 
    </details>
 
-3. 查找时 `b0` 到 `b3` 在 CPU，`b4` 哪里都没有，`b5` 在 CPU。能取回几块？
+3. 查找时 `b0` 到 `b3` 在 CPU，`b4` 哪里都没有，`b5` 在 CPU。能取回几个 block？
 
    <details markdown="1"><summary>答案</summary>
 
-   4 块。前缀必须从头连续，查到 `b4` 未命中就停，`b5` 用不上，和 `b4` 一起重算。
+   4 个 block。前缀必须从头连续，查到 `b4` 未命中就停，`b5` 用不上，和 `b4` 一起重算。
 
    </details>
 
-4. 为什么块一写满就拷到 CPU，而不是等到要驱逐时再拷？
+4. 为什么 block 一写满就拷到 CPU，而不是等到要驱逐时再拷？
 
    <details markdown="1"><summary>答案</summary>
 
-   驱逐发生在新请求要用这块显存的时候。那时再拷，新请求就要等拷完。提前拷好，驱逐时直接覆盖；只有拷贝还没完成时才要等一下。代价是有些块拷了却再也没人用，浪费一点 PCIe 带宽和 CPU 内存。
+   驱逐发生在新请求要用这块显存的时候。那时再拷，新请求就要等拷完。提前拷好，驱逐时直接覆盖；只有拷贝还没完成时才要等一下。代价是有些 block 拷了却再也没人用，浪费一点 PCIe 带宽和 CPU 内存。
 
    </details>
 
@@ -546,11 +546,11 @@ Table: 跟着一块 KV 看路由收到的事件
 
    <details markdown="1"><summary>答案</summary>
 
-   不能。默认存的是各个 Worker 的切片，TP=2 是两片，TP=4 是四片；并行方式算进了目录名，两边目录不同。两边都打开 `canonical_layout`，存完整的块，才能共享。
+   不能。默认存的是各个 Worker 的切片，TP=2 是两片，TP=4 是四片；并行方式算进了目录名，两边目录不同。两边都打开 `canonical_layout`，存完整的 block，才能共享。
 
    </details>
 
 [^q0]: 三种：**常驻**，恢复最快，但等待期间占着显存；**换出**到 CPU 内存或磁盘，付两次搬运的带宽；**丢弃重算**，付一次 prefill 的算力。等待短选常驻，上下文短选重算，上下文长又要等很久选换出。vLLM 抢占时重算；前缀驱逐默认丢弃，打开 `--kv-offloading-size` 后 CPU 上留有副本。详见[第二章](#二显存留不住时的三种处理)。
 [^q1]: 看在哪一层。Llama-3-70B、8 张 H100、2000 token 的前缀（约 655 MB）：重算约 89 ms；从 CPU 内存取约 1.3 ms，从 50 GB/s 的远端内存取约 13 ms，都比重算快；从一块 7 GB/s 的 SSD 取约 94 ms，和重算打平。两种时间都随长度成比例增长，短前缀输在查索引、建连接的固定开销上：固定开销 5 ms 时，走 RDMA 要 131 个 token 以上才合算。详见[第三章](#三取回还是重算每一层要多久)。
-[^q2]: **存**：块写满就异步拷到 CPU，默认只存 prompt 的块。**找**：显存之后问 connector，从左往右逐块查 CPU 和二级层，第一块未命中就停。**取**：块在磁盘上要先在后台查到、再搬到 CPU，这期间查找返回 `None`，请求留在等待队列；都到了 CPU，就分好显存块，请求进入 `WAITING_FOR_REMOTE_KVS`，等异步拷贝完成再调度。GPU 不停，照常算别的请求。详见[第四章](#四vllm-怎样存怎样找怎样取)。
-[^q3]: 键是从头算起的内容哈希，哈希算法、模型、块大小、并行方式都一致的实例，能通过共享文件系统、对象存储或 RDMA 点对点取同一份；并行度不同时要开 `canonical_layout`。路由把排队时间、取回时间和剩下要算的时间加起来，选合计最小的实例；每块在哪由 KV 事件（`BlockStored` / `BlockRemoved`）告诉它。详见[第五章](#五多个实例共享一份-kv)。
+[^q2]: **存**：block 写满就异步拷到 CPU，默认只存 prompt 的 block。**找**：显存之后问 connector，从左往右逐个 block 查 CPU 和二级层，第一个 block 未命中就停。**取**：block 在磁盘上要先在后台查到、再搬到 CPU，这期间查找返回 `None`，请求留在等待队列；都到了 CPU，就分好显存 block，请求进入 `WAITING_FOR_REMOTE_KVS`，等异步拷贝完成再调度。GPU 不停，照常算别的请求。详见[第四章](#四vllm-怎样存怎样找怎样取)。
+[^q3]: 键是从头算起的内容哈希，哈希算法、模型、block size、并行方式都一致的实例，能通过共享文件系统、对象存储或 RDMA 点对点取同一份；并行度不同时要开 `canonical_layout`。路由把排队时间、取回时间和剩下要算的时间加起来，选合计最小的实例；每个 block 在哪由 KV 事件（`BlockStored` / `BlockRemoved`）告诉它。详见[第五章](#五多个实例共享一份-kv)。

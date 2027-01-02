@@ -342,7 +342,7 @@ Table: 从 Python 调用到 GPU 硬件的对应
 | 注意力的计算量 | $$O(N^2 \cdot d)$$ | $$O(L \cdot d)$$ | Prefill 是 N 个 query 对 N 个 key，Decode 是 1 个 query 对 L 个 key |
 | 总计算量 | $$O(N \cdot d^2 + N^2 \cdot d)$$ | 每步 $$O(d^2 + L \cdot d)$$ | $$d^2$$ 那一项是投影和 MLP，每个 token 都要过一遍；另一项是上一行的注意力。这两行的 $$d$$ 指模型的隐藏维度，常数倍省略 |
 | 典型瓶颈 | 计算 | 读显存 | 权重都要读一遍。Prefill 读一遍算 N 行，算得多；Decode 读一遍只算 1 行，还要加上 L 个位置的 KV，读得多 |
-| 常见优化 | FlashAttention 分块计算、Chunked Prefill | 分页 KV、Flash-Decoding、CUDA Graph | Prefill 的难处是 N × N 的分数矩阵，分块算就不用写回显存。Decode 要从分散的块里读 KV，单条很长时再切成几段并行读。见第五章 |
+| 常见优化 | FlashAttention 分块计算、Chunked Prefill | 分页 KV、Flash-Decoding、CUDA Graph | Prefill 的难处是 N × N 的分数矩阵，分块算就不用写回显存。Decode 要从分散的 block 里读 KV，单条很长时再切成几段并行读。见第五章 |
 | CUDA Graph 能不能用上 | 常常用不上 | 通常能用上 | CUDA Graph 要按档位提前录好，H100 上默认最大一档是 512 个 token。纯 Decode 一步的 token 数等于请求数，容易落在档内；Prefill 一步动辄几千个 token，超出后就逐个发射 kernel。见第四章 |
 
 Table: Prefill 与 Decode 的对比

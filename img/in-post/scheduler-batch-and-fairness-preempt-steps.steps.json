@@ -2,7 +2,7 @@
  "version": 1,
  "steps": [
   {
-   "caption": "step 1：waiting 循环接纳 Z，一次 Prefill 完 60 个 token，从空闲队列头取 4 块 6、7、8、9（第 4 块只写了 12 个）。空闲 5→1；采样出 1 个 token，num_tokens = 61。",
+   "caption": "step 1：waiting 循环接纳 Z，一次 Prefill 完 60 个 token，从空闲队列头取 4 个 block：6、7、8、9（第 4 个 block 只写了 12 个）。空闲 5→1；采样出 1 个 token，num_tokens = 61。",
    "code": "self.running.append(request)",
    "show": [
     "r1-lab",
@@ -32,7 +32,7 @@
    }
   },
   {
-   "caption": "step 2：X 生成的 token 跨入新块，从队头取走块 10，空闲 1→0。Z 这轮 Decode 1 个：已算 61，总数 62，仍在第 4 块里。",
+   "caption": "step 2：X 生成的 token 跨入新 block，从队头取走 block 10，空闲 1→0。Z 这轮 Decode 1 个：已算 61，总数 62，仍在第 4 个 block 里。",
    "show": [
     "r2-lab",
     "r2-run-0",
@@ -51,7 +51,7 @@
    }
   },
   {
-   "caption": "step 3：running 循环按 W、X、Y 的顺序走，W、X 不缺块；Y 跨块要新块，allocate_slots 返回 None。",
+   "caption": "step 3：running 循环按 W、X、Y 的顺序走，W、X 不缺 block；Y 跨 block 要新 block，allocate_slots 返回 None。",
    "code": "if new_blocks is not None:",
    "show": [
     "r3-lab",
@@ -68,7 +68,7 @@
    ]
   },
   {
-   "caption": "FCFS 下牺牲者是 running 队尾：pop 出来的是 Z，不是缺块的 Y。Z 的 4 块倒序归还：块 9 没写满、没有 hash，prepend 到队头；8、7、6 是满块，append 到队尾。",
+   "caption": "FCFS 下牺牲者是 running 队尾：pop 出来的是 Z，不是缺 block 的 Y。Z 的 4 个 block 倒序归还：block 9 没写满、没有 hash，prepend 到队头；8、7、6 是满 block，append 到队尾。",
    "code": "preempted_req = self.running.pop()",
    "show": [
     "r4-lab",
@@ -115,7 +115,7 @@
    }
   },
   {
-   "caption": "Y 再试 allocate_slots，从队头拿到块 9，正是 Z 的未满尾块；块 6、7、8 留在队尾，hash 还在。本轮有抢占，waiting 循环不执行。",
+   "caption": "Y 再试 allocate_slots，从队头拿到 block 9，正是 Z 的未满尾 block；block 6、7、8 留在队尾，hash 还在。本轮有抢占，waiting 循环不执行。",
    "code": "new_blocks = self.kv_cache_manager.allocate_slots(",
    "show": [
     "r6-lab",
@@ -134,7 +134,7 @@
    }
   },
   {
-   "caption": "这一轮跑完，W 生成最后一个 token、完成，未满的块 1 也插到空闲队列头。空闲 0→4。",
+   "caption": "这一轮跑完，W 生成最后一个 token、完成，未满的 block 1 也插到空闲队列头。空闲 0→4。",
    "code": "self.free_block_queue.prepend_n(blocks_without_hash)",
    "show": [
     "r7-lab",
@@ -153,7 +153,7 @@
    }
   },
   {
-   "caption": "step 4：Z 在 waiting 队头被重新接纳。命中上限是 num_tokens − 1 = 61，3 个满块 6、7、8 的 hash 都还在，命中 3 × 16 = 48 个 token。",
+   "caption": "step 4：Z 在 waiting 队头被重新接纳。命中上限是 num_tokens − 1 = 61，3 个满 block 6、7、8 的 hash 都还在，命中 3 × 16 = 48 个 token。",
    "code": "max_cache_hit_length = request.num_tokens - 1",
    "show": [
     "r8-lab",
@@ -184,7 +184,7 @@
    }
   },
   {
-   "caption": "allocate_slots 把 6、7、8 从空闲队列摘下，再从队头取块 1 放第 49–62 个 token：只重算 62 − 48 = 14 个。空闲 4→0，下一次跨块又要抢占。",
+   "caption": "allocate_slots 把 6、7、8 从空闲队列摘下，再从队头取 block 1 放第 49–62 个 token：只重算 62 − 48 = 14 个。空闲 4→0，下一次跨 block 又要抢占。",
    "code": "num_new_tokens = request.num_tokens - num_computed_tokens",
    "show": [
     "r9-lab",

@@ -39,7 +39,7 @@ flowchart TB
         C3 -- "拆开之后，Decode 仍要用<br/>Prefill 算出的 KV" --> C4
         C4 -- "单个请求交接正确之后，<br/>看大量请求" --> C5
     end
-    C6["<b>vLLM 怎样实现（第六章）</b><br/>• 计算<br/>◦ P、D 两组 vLLM 实例，用 kv_role 区分<br/>◦ 两侧各有自己的 Scheduler<br/>• 状态<br/>◦ Scheduler-side 与 Worker-side Connector<br/>◦ 源块租约与加载失败的处理<br/>◦ 一次 NIXL pull 的完整时序<br/>• 协同<br/>◦ 示例 Proxy、KVCacheEvent、kv_load_failure_policy<br/>◦ 路由、扩缩容与整体背压靠外部系统"]
+    C6["<b>vLLM 怎样实现（第六章）</b><br/>• 计算<br/>◦ P、D 两组 vLLM 实例，用 kv_role 区分<br/>◦ 两侧各有自己的 Scheduler<br/>• 状态<br/>◦ Scheduler-side 与 Worker-side Connector<br/>◦ 源 block 租约与加载失败的处理<br/>◦ 一次 NIXL pull 的完整时序<br/>• 协同<br/>◦ 示例 Proxy、KVCacheEvent、kv_load_failure_policy<br/>◦ 路由、扩缩容与整体背压靠外部系统"]
     C7["<b>综合判断：何时值得分离（第七章）</b><br/>• 架构与生态组件怎样组合<br/>• 哪些因素决定分离的收益<br/>• 怎样与共置公平比较"]
     C2 -- "共置的干扰只能缓解，<br/>于是把两个阶段拆开" --> C3
     C5 -- "三个问题的原理讲完，<br/>逐个看代码怎样落实" --> C6
@@ -79,9 +79,9 @@ flowchart TB
 %%{init: {"flowchart": {"wrappingWidth": 460}}}%%
 %% 图：分离之后多出来的那条链，以及它反过来卡住入口的那条边
 flowchart TB
-    R["<b>Proxy 联合选 P 与 D（第五章第 1、2 节）</b><br/>• 两端要一起选：P 看前缀命中，D 看剩余容量<br/>• 只按其中一端选，另一端会成为瓶颈"] --> P["<b>P 算完 prompt，并保留源块（第四章第 1 节）</b><br/>• 请求在 P 侧已经「做完」，响应已返回<br/>• 源块不能释放，要等 D 读完"]
-    P --> T["<b>KV 从 P 搬到 D（第四章第 3、4 节）</b><br/>• 搬的量由层数、KV head、dtype 和前缀长度决定<br/>• 两端的块号互不相干，靠描述符按字节片段对应<br/>• 可以与计算重叠，但藏不掉完成通知"]
-    T --> D["<b>D 先分配目标块，再接收、再接管生成（第四章第 1 节）</b><br/>• 块可寻址不等于可读<br/>• 收齐之前请求挂在等远端 KV 的状态上"]
+    R["<b>Proxy 联合选 P 与 D（第五章第 1、2 节）</b><br/>• 两端要一起选：P 看前缀命中，D 看剩余容量<br/>• 只按其中一端选，另一端会成为瓶颈"] --> P["<b>P 算完 prompt，并保留源 block（第四章第 1 节）</b><br/>• 请求在 P 侧已经「做完」，响应已返回<br/>• 源 block 不能释放，要等 D 读完"]
+    P --> T["<b>KV 从 P 搬到 D（第四章第 3、4 节）</b><br/>• 搬的量由层数、KV head、dtype 和前缀长度决定<br/>• 两端的 block id 互不相干，靠描述符按字节片段对应<br/>• 可以与计算重叠，但藏不掉完成通知"]
+    T --> D["<b>D 先分配目标 block，再接收、再接管生成（第四章第 1 节）</b><br/>• block 可寻址不等于可读<br/>• 收齐之前请求挂在等远端 KV 的状态上"]
     D --> F["<b>两侧各自释放（第四章第 1 节）</b><br/>• D 通知读完，P 才解除保留<br/>• 这段时间里同一份 KV 占着两边的显存"]
     F -.->|"交接排不开 → P 连接纳都做不到（第五章第 3、4 节）"| R
     classDef route fill:#eef5ff,stroke:#5880b4;
@@ -95,9 +95,9 @@ flowchart TB
 **说明**：
 
 - **Proxy 联合选 P 与 D**（[第五章第 1](#1-请求路由为什么需要联合选择-p-与-d)、[2 节](#2-kv-affinity缓存收益与负载均衡的冲突)）：这是分离引入的第一个新决定。它不在 vLLM 里：vLLM 两侧各自只做本地调度，谁配谁由外部编排层决定。
-- **P 算完 prompt，并保留源块**（[第四章第 1 节](#1-一次请求的交接契约传什么何时可用何时释放)）：P 侧的请求结束了，它的显存却还不能收。这是后面容量模型里「待交接 KV」那一项的来源。
-- **KV 从 P 搬到 D**（[第四章第 3](#3-传输代价kv-数据量布局与异构-tp-映射)、[4 节](#4-传输优化拓扑粒度与计算通信重叠)）：搬多少是算得出来的，搬得多快取决于拓扑。两端的本地块号没有全局含义，所以必须有一份描述两端字节片段对应关系的元数据。
-- **D 先分配目标块，再接收、再接管生成**（[第四章第 1 节](#1-一次请求的交接契约传什么何时可用何时释放)）：顺序是先分配再收。收齐之前，这个请求占着 D 的显存却不能算，这是容量模型里「接收预留」那一项。
+- **P 算完 prompt，并保留源 block**（[第四章第 1 节](#1-一次请求的交接契约传什么何时可用何时释放)）：P 侧的请求结束了，它的显存却还不能收。这是后面容量模型里「待交接 KV」那一项的来源。
+- **KV 从 P 搬到 D**（[第四章第 3](#3-传输代价kv-数据量布局与异构-tp-映射)、[4 节](#4-传输优化拓扑粒度与计算通信重叠)）：搬多少是算得出来的，搬得多快取决于拓扑。两端的本地 block id 没有全局含义，所以必须有一份描述两端字节片段对应关系的元数据。
+- **D 先分配目标 block，再接收、再接管生成**（[第四章第 1 节](#1-一次请求的交接契约传什么何时可用何时释放)）：顺序是先分配再收。收齐之前，这个请求占着 D 的显存却不能算，这是容量模型里「接收预留」那一项。
 - **两侧各自释放**（[第四章第 1 节](#1-一次请求的交接契约传什么何时可用何时释放)）：释放的触发点在对端。这是跨实例所有权，本地引用计数表达不了。
 - **那条反馈边**（[第五章第 3](#3-容量配比p-的生产网络的搬运与-d-的消费)、[4 节](#4-独立扩缩容与背压为什么局部扩容可能加剧拥塞)）：P 产出的 KV 没人及时消费时，积压压在两侧显存里，P 很快连新请求都接不进来。所以除了保证单请求正确，还要有联合容量控制和背压。
 
@@ -107,20 +107,20 @@ flowchart TB
 
 | 对象 | 谁创建 | 活在哪一侧 | 活多久 | 谁能看见 | 本文章节 |
 |---|---|---|---|---|---|
-| prompt 的 KV（源块） | P 侧 prefill 写入 | **P 实例的显存** | 从写完到 D 通知读完——**比 P 侧的请求活得久** | P 的块池持有；D 只按描述符读其中的字节片段 | 第四章第 1 节<br/>第六章第 6 节 |
-| 目标块 | D 侧在请求到达时**先分配** | **D 实例的显存** | 请求的整个生命周期 | D 的块池；收齐之前「可寻址但不可读」 | 第四章第 1 节<br/>第六章第 4 节 |
-| 交接元数据：逻辑前缀范围、两端的层 / group、rank、块与字节片段 | 两侧各产生一半，随请求参数经编排层带过去 | 两侧的 CPU 侧 | **一次交接** | 只有两侧的 Connector；本地的块管理器不认识它 | 第四章第 1 节<br/>第六章第 5 节 |
+| prompt 的 KV（源 block） | P 侧 prefill 写入 | **P 实例的显存** | 从写完到 D 通知读完——**比 P 侧的请求活得久** | P 的 `BlockPool` 管着；D 只按描述符读其中的字节片段 | 第四章第 1 节<br/>第六章第 6 节 |
+| 目标 block | D 侧在请求到达时**先分配** | **D 实例的显存** | 请求的整个生命周期 | D 的 `BlockPool`；收齐之前「可寻址但不可读」 | 第四章第 1 节<br/>第六章第 4 节 |
+| 交接元数据：逻辑前缀范围、两端的层 / group、rank、block 与字节片段 | 两侧各产生一半，随请求参数经编排层带过去 | 两侧的 CPU 侧 | **一次交接** | 只有两侧的 Connector；本地的 block 管理器不认识它 | 第四章第 1 节<br/>第六章第 5 节 |
 | 内存描述符与连接 | 握手时交换，可按连接缓存复用 | 两侧的 Worker 侧 | 比单个请求长：连接级 | 只有 Connector | 第六章第 5 节 |
-| D 侧请求「等远端 KV」的阻塞状态 | D 的调度器分配完块后设置 | D 侧 CPU | 从分配到收齐 | 只有 D 的调度器。它占着目标块，但不占 running 名额和 token budget | 第六章第 4 节 |
-| 传输完成的两个通知 | Worker 侧完成传输并做完设备同步后产生 | 各自一侧 | **一步** | 本侧的 Connector：一个用来解除阻塞，一个用来释放源块 | 第六章第 5 节 |
+| D 侧请求「等远端 KV」的阻塞状态 | D 的调度器分配完 block 后设置 | D 侧 CPU | 从分配到收齐 | 只有 D 的调度器。它占着目标 block，但不占 running 名额和 token budget | 第六章第 4 节 |
+| 传输完成的两个通知 | Worker 侧完成传输并做完设备同步后产生 | 各自一侧 | **一步** | 本侧的 Connector：一个用来解除阻塞，一个用来释放源 block | 第六章第 5 节 |
 | 请求到「哪个 P、哪个 D」的映射 | 编排层收到请求时选定 | **编排层进程** | 整个请求 | 只有编排层——两个实例都不知道对方是谁 | 第五章第 1 节 |
 
 Table: 一次交接涉及的对象及其生命周期
 
 **说明**：
 
-1. **只有源块这一行的「活多久」由对端决定**，本地引用计数表达不了「等别人读完」，所以需要一个保留机制加一个完成通知；
-2. **「活在哪一侧」这一列解释了容量模型里的两项额外开销**：源块在 P 侧多留一段，目标块在 D 侧提前占一段，两段重叠的时间里同一份 KV 占着两边的显存。
+1. **只有源 block 这一行的「活多久」由对端决定**，本地引用计数表达不了「等别人读完」，所以需要一个保留机制加一个完成通知；
+2. **「活在哪一侧」这一列解释了容量模型里的两项额外开销**：源 block 在 P 侧多留一段，目标 block 在 D 侧提前占一段，两段重叠的时间里同一份 KV 占着两边的显存。
 
 ### 4. 本文的章节安排
 
@@ -298,10 +298,10 @@ flowchart TB
     C[客户端] --> R[入口 / 副本路由]
     subgraph I[同一个 vLLM 实例，可跨多卡]
         E[API / AsyncLLM / EngineCore] --> S["<b>Scheduler</b><br/>统一安排 Prefill 与 Decode"]
-        S --> K["<b>KVCacheManager / BlockPool</b><br/>本地逻辑块与引用管理"]
+        S --> K["<b>KVCacheManager / BlockPool</b><br/>本地逻辑 block 与引用管理"]
         S --> X[Executor / Worker / ModelRunner]
         X --> G[模型计算与本地 KV Cache 张量]
-        K -.->|块分配元数据| X
+        K -.->|block 分配元数据| X
     end
     R --> E
 ```
@@ -321,7 +321,7 @@ flowchart TB
     R --> DE
     subgraph P[Prefill 实例 / 池]
         PE[API / EngineCore] --> PS["<b>P Scheduler</b><br/>安排 Prompt 计算"]
-        PS --> PK["<b>P KVCacheManager</b><br/>分配、缓存、保留待交接块"]
+        PS --> PK["<b>P KVCacheManager</b><br/>分配、缓存、保留待交接 block"]
         PS --> PW["<b>P Worker / ModelRunner</b><br/>生成 KV"]
         PS -.-> PC[Scheduler-side Connector]
         PC -.-> PX[Worker-side Connector]
@@ -330,7 +330,7 @@ flowchart TB
     end
     subgraph D[Decode 实例 / 池]
         DE[API / EngineCore] --> DS["<b>D Scheduler</b><br/>• 接纳<br/>• 等待 KV<br/>• 安排生成"]
-        DS --> DK["<b>D KVCacheManager</b><br/>目标块预分配、复用与回收"]
+        DS --> DK["<b>D KVCacheManager</b><br/>目标 block 预分配、复用与回收"]
         DS --> DW["<b>D Worker / ModelRunner</b><br/>读取 KV 并持续生成"]
         DS -.-> DC[Scheduler-side Connector]
         DC -.-> DX[Worker-side Connector]
@@ -351,8 +351,8 @@ flowchart TB
 |---|---|---|
 | 外部入口与路由 | 为请求选择一个推理副本，通常在该副本完成生成 | 选择 P / D 组合，编排两阶段，关联请求身份、参数、超时和输出；还要考虑状态位置与交接成本 |
 | EngineCore 与 Scheduler | 在同一个资源域里协调 Prefill、Decode、token budget、接纳和抢占 | 两侧独立调度<br/>P 主要安排 Prompt 计算，D 需要把远端 KV 的匹配、预分配、等待与就绪纳入调度<br/>两者不会自动合成一个全局 Scheduler |
-| KVCacheManager / BlockPool | 管理本实例的块分配、前缀复用、引用与回收 | 两侧仍各管各的本地块；增加源块保留、目标块预留和远端到本地的映射，跨实例生命周期由 Connector 与上层协议协作 |
-| Worker / ModelRunner | 在本实例 KV 上执行前向与采样 | 经 Connector 接入传输和完成反馈，在数据就绪后使用 KV；不能因为 Scheduler 已分配目标块就认为字节已经有效 |
+| KVCacheManager / BlockPool | 管理本实例的 block 分配、前缀复用、引用与回收 | 两侧仍各管各的本地 block；增加源 block 保留、目标 block 预留和远端到本地的映射，跨实例生命周期由 Connector 与上层协议协作 |
+| Worker / ModelRunner | 在本实例 KV 上执行前向与采样 | 经 Connector 接入传输和完成反馈，在数据就绪后使用 KV；不能因为 Scheduler 已分配目标 block 就认为字节已经有效 |
 | KV 张量与模型权重 | 同一模型副本完成两阶段，KV 不需在阶段切换时额外跨实例复制 | P、D 通常都要持有可执行模型的权重分片；交接期间 KV 可能同时占据两端空间，还可能需要中转与布局转换 |
 | 容量与故障控制 | 主要围绕单实例容量、队列和副本扩展 | 联合观察 P、网络、D 三方能力，处理在途 KV、背压、传输失败和节点故障 |
 
@@ -435,18 +435,18 @@ P 的 block 17 和 D 的 block 17 只是各自池里的编号，不代表同一�
 2. P 上的源 layer / group、rank、block 与字节片段
 3. D 已分配的目标 layer / group、rank、block 与字节片段
 
-第 3 项要等 D 分配完才有。所以 D 的典型流程是**先分配目标块、建立传输映射，再接收数据**。D 的 KVCacheManager 负责本地容量与引用，传输组件根据分配结果组织跨端映射与数据操作。从块号怎样算到显存地址，见[第六章第 5 节](#53-从块号算出地址提交-read)。
+第 3 项要等 D 分配完才有。所以 D 的典型流程是**先分配目标 block、建立传输映射，再接收数据**。D 的 KVCacheManager 负责本地容量与引用，传输组件根据分配结果组织跨端映射与数据操作。从 block id 怎样算到显存地址，见[第六章第 5 节](#53-从-block-id-算出地址提交-read)。
 
 #### 1.2 一次交接，逐步看 block 的状态
 
-以[第六章](#六vllm-怎样实现计算状态协同)走读的 NIXL pull 为例，还是这 3 块，看它们在每个时刻处于什么状态：
+以[第六章](#六vllm-怎样实现计算状态协同)走读的 NIXL pull 为例，还是这 3 个 block，看它们在每个时刻处于什么状态：
 
-{% include anim.html name="prefill-decode-disaggregation-handoff-steps" title="一次 NIXL pull 交接中 P 源块、KV 传输与 D 目标块和请求状态的逐步演示（prompt 40 token，block_size 16，3 块）" %}
+{% include anim.html name="prefill-decode-disaggregation-handoff-steps" title="一次 NIXL pull 交接中 P 源 block、KV 传输与 D 目标 block 和请求状态的逐步演示（prompt 40 token，block_size 16，3 个 block）" %}
 
 **说明**：
 
-- **t1**：P 的请求结束了，源块却转入「保留」，一直到 t6 才释放。
-- **t2**：D 拿到了目标块，要到 t4 才能读。
+- **t1**：P 的请求结束了，源 block 却转入「保留」，一直到 t6 才释放。
+- **t2**：D 拿到了目标 block，要到 t4 才能读。
 - **t3**：READ 提交以后，数据还在途中，请求不能进 forward。
 - **t5**：D 最早在这时开始 Decode。读完通知和首 token 谁先谁后不固定。
 
@@ -455,9 +455,9 @@ P 的 block 17 和 D 的 block 17 只是各自池里的编号，不代表同一�
 上面的时刻可以归纳成四条约束，任何一种交接方式都要遵守：
 
 - **可寻址不等于可读**（t2 到 t4）：目标 block 已经分配，不代表 KV 已经写完。
-- **计算结束不等于可回收**（t1 到 t6）：P 的 HTTP 响应已返回，D 可能仍在读源块。
+- **计算结束不等于可回收**（t1 到 t6）：P 的 HTTP 响应已返回，D 可能仍在读源 block。
 - **网络提交不等于传输完成**（t3）：异步提交成功后，还要等完成与必要的设备同步。
-- **本地释放不等于对端已经不用**：取消、超时和重试时，要确认没有还在进行的传输指向这些块。
+- **本地释放不等于对端已经不用**：取消、超时和重试时，要确认没有还在进行的传输指向这些 block。
 
 所以普通的「调用 P，然后调用 D」还不够。RPC 编排连接的是服务调用，Connector 还要连接显存状态的有效期。
 
@@ -468,9 +468,9 @@ P 的 block 17 和 D 的 block 17 只是各自池里的编号，不代表同一�
 > - 「可寻址不等于可读」，就是发布了一个还没构造完的对象，要靠一次屏障（这里是设备同步加完成通知）才能让读方看到完整数据；
 > - 「网络提交不等于传输完成」，就是异步提交返回的只是「已受理」。
 >
-> 第二条没有对应物：**源块什么时候能回收，由对端说了算**。JVM 里对象的生命周期由本进程的可达性决定，`try-with-resources` 和引用计数都只管本地；这里 P 已经返回了 HTTP 响应、本地没有任何引用指向这份 KV，却必须继续保留它，直到 D 发来「读完了」。
+> 第二条没有对应物：**源 block 什么时候能回收，由对端说了算**。JVM 里对象的生命周期由本进程的可达性决定，`try-with-resources` 和引用计数都只管本地；这里 P 已经返回了 HTTP 响应、本地没有任何引用指向这份 KV，却必须继续保留它，直到 D 发来「读完了」。
 >
-> 所以这套机制里一定有两样东西：一个保留（租约），和一个完成通知。少了任何一个，表现就是源块被覆盖（D 读到脏数据）或者块泄漏（P 的显存慢慢被占满）。
+> 所以这套机制里一定有两样东西：一个保留（租约），和一个完成通知。少了任何一个，表现就是源 block 被覆盖（D 读到脏数据）或者 block 泄漏（P 的显存慢慢被占满）。
 
 #### 1.4 除了 KV，还要交接什么
 
@@ -484,7 +484,7 @@ P 的 block 17 和 D 的 block 17 只是各自池里的编号，不代表同一�
 | 前缀范围明确 | 已计算到哪个位置，哪些 token 可复用，哪些还需计算 | 漏算、重复推进或使用不完整 KV |
 | 存储表示可解释 | dtype、KV heads、层 / group、block 大小、布局及分片 | 数据写错位置或按错误格式读取 |
 | 请求执行可接续 | 采样和停止参数、输出预算、必要的生成状态 | 输出行为与客户端请求不一致 |
-| 生命周期安全 | 源块保留到什么时候，目标何时可读，谁确认回收 | 源块被覆盖、目标读取半成品或块泄漏 |
+| 生命周期安全 | 源 block 保留到什么时候，目标何时可读，谁确认回收 | 源 block 被覆盖、目标读取半成品或 block 泄漏 |
 
 Table: 一次 KV 交接的契约
 
@@ -497,20 +497,20 @@ Table: 一次 KV 交接的契约
 
 换成本文的 2050 token 的 prompt，把时间画成实际长短：
 
-![一次交接里 Proxy、P、KV 传输和 D 的时间线，以及源块和目标块各占多久](/img/in-post/prefill-decode-disaggregation-handoff-occupancy.svg)
+![一次交接里 Proxy、P、KV 传输和 D 的时间线，以及源 block 和目标 block 各占多久](/img/in-post/prefill-decode-disaggregation-handoff-occupancy.svg)
 
 **说明**：
 
-- **P 的源块**从开始计算一直占到约 109 ms。最后的 13 ms，P 已经算完了，只是在等 D 读完。
-- **D 的目标块**从约 95 ms 开始占。前 13 ms 只能等，不能算。
+- **P 的源 block**从开始计算一直占到约 109 ms。最后的 13 ms，P 已经算完了，只是在等 D 读完。
+- **D 的目标 block**从约 95 ms 开始占。前 13 ms 只能等，不能算。
 - **两条红线之间，同一份 KV 在两边各占一份**。[第五章第 3 节](#3-容量配比p-的生产网络的搬运与-d-的消费)容量模型里的「待交接 KV」和「接收预留」，就是这两段。
-- 图里按最顺利的情况画：D 马上分到目标块，也不用排队。D 一忙，这两段都会变长。
+- 图里按最顺利的情况画：D 马上分到目标 block，也不用排队。D 一忙，这两段都会变长。
 
 ### 2. 交接方式：Pull、Push 与经缓存池交接
 
 | 方式 | 基本流程 | 优点 | 主要成本与约束 |
 |---|---|---|---|
-| **Pull** | D 分配目标空间，获得 P 的位置描述，再发起读取 | 接收方控制接纳与目标地址，容易与本地容量管理衔接 | 源块需保留；读取前的请求编排和握手可能进入关键路径 |
+| **Pull** | D 分配目标空间，获得 P 的位置描述，再发起读取 | 接收方控制接纳与目标地址，容易与本地容量管理衔接 | 源 block 需保留；读取前的请求编排和握手可能进入关键路径 |
 | **Push** | D 提前准备目标地址并告知 P，P 在数据就绪后写入 | 有机会提前准备交接、减少等待；可结合具体实现做流水 | 目标预留、双方会合、取消与写入时序更复杂 |
 | **经缓存层交接** | P 将 KV 放入可查找的缓存 / 存储，D 查找并加载 | 生产与消费解耦，便于跨请求、跨实例复用 | 索引、命中、驱逐与额外数据路径；缓存未必持久可靠 |
 
@@ -572,11 +572,11 @@ D 上可能已经有这个 prompt 的前缀。协议支持只传缺失的后缀�
 
 **说明**：
 
-- **上半部分**是谁读谁：D 的 rank 0 要 4 个 head，分别在 P 的 rank 0 到 3 上，所以一个目标块要从四个地方拼起来。
-- **下半部分**是写到块里的哪个位置。NIXL 让两边都用 head 在外、token 在内的布局，一个 head 的 K 和 V 就是连续的 32 KiB，四段的偏移是 0、32、64、96 KiB，互不交叉，可以同时读。
+- **上半部分**是谁读谁：D 的 rank 0 要 4 个 head，分别在 P 的 rank 0 到 3 上，所以一个目标 block 要从四个地方拼起来。
+- **下半部分**是写到 block 里的哪个位置。NIXL 让两边都用 head 在外、token 在内的布局，一个 head 的 K 和 V 就是连续的 32 KiB，四段的偏移是 0、32、64、96 KiB，互不交叉，可以同时读。
 - 如果布局是 token 在外、head 在内，同一个 head 会散在 64 个地方，每个 token 一小段，READ 的段数就多 64 倍。
 
-D 的目标块必须按它自己的 attention backend 所需布局写入。反向的 P TP=2、D TP=8，则是多个 D rank 各自读取某个 P rank 中不同的 head 片段。
+D 的目标 block 必须按它自己的 attention backend 所需布局写入。反向的 P TP=2、D TP=8，则是多个 D rank 各自读取某个 P rank 中不同的 head 片段。
 
 两种情况可以少读几个源：
 
@@ -600,7 +600,7 @@ $$
 | 项 | 花在哪里 |
 |---|---|
 | $$T_{\text{control}}$$ | 请求转发、握手、交换描述符 |
-| $$T_{\text{alloc}}$$ | D 等到并分配目标块 |
+| $$T_{\text{alloc}}$$ | D 等到并分配目标 block |
 | $$T_{\text{layout}}$$ | 两侧布局不同时的转换 |
 | $$S_{\text{xfer}} / B_{\text{effective}}$$ | 字节数除以有效带宽 |
 | $$T_{\text{completion}}$$ | 发现传完、同步设备、通知 Scheduler |
@@ -646,7 +646,7 @@ Table: 传输粒度的几种做法
 | 重叠方式 | 时间线上发生什么 | 主要改善什么 | 必要条件 |
 |---|---|---|---|
 | **跨请求重叠** | A 的 KV 在传，D 同时执行 B、C | D 不因 A 等待而空闲，改善资源利用率 | 有其他可运行请求；传输不能严重争用其 HBM / 互联 |
-| **P 侧发送流水** | 前面层 / 块的 KV 开始发送，P 继续计算后续部分 | 减少 Prefill 结束后仍未传完的尾部 | 目标或缓存可提前确定、数据已经稳定、Connector 支持相应粒度 |
+| **P 侧发送流水** | 前面层 / block 的 KV 开始发送，P 继续计算后续部分 | 减少 Prefill 结束后仍未传完的尾部 | 目标或缓存可提前确定、数据已经稳定、Connector 支持相应粒度 |
 | **D 侧接收流水** | 所需层的 KV 到达后，D 计算这一层，其余层仍在传 | 可能缩短单请求暴露的接收等待 | 当前 token / 中间激活已就绪，逐层依赖、同步和 backend 支持 |
 
 Table: 三种计算通信重叠改善的指标
@@ -712,7 +712,7 @@ Table: 首响应成本的各项
 #### 2.1 P 命中、D 命中、共享缓存命中，各省什么
 
 - **P 命中**省计算，D 没有的前缀仍需送过去。
-- **D 命中**省传输和新增的目标块，但 P 为了计算后缀，仍可能要从头算（[第四章第 3 节的图](#3-传输代价kv-数据量布局与异构-tp-映射)）。
+- **D 命中**省传输和新增的目标 block，但 P 为了计算后缀，仍可能要从头算（[第四章第 3 节的图](#3-传输代价kv-数据量布局与异构-tp-映射)）。
 - **共享缓存命中**省掉重新 Prefill，同时引入加载，是否更快要比较传输与重算（[《KV 分层与共享》](/tiered-and-shared-kv-cache.html)）。
 
 D 上已有大部分前缀时，可以直接在 D 上接着算少量后缀，跳过 P→D 流程。但这又把 Prefill 工作带回 D，要根据负载与隔离目标决定，不必追求「百分之百 PD」。
@@ -733,7 +733,7 @@ D 上已有大部分前缀时，可以直接在 D 上接着算少量后缀，跳
 
 是否命中必须依据完整语义：token 前缀、模型配置、adapter、多模态输入等，而不是只比较文本开头是否相同。
 
-路由器要知道哪个前缀在哪个实例上，得有一份缓存位置视图。它由各实例上报的事件拼成，不是全局一致的目录：丢事件、延迟、驱逐、节点重启之后如何校准，需要专门设计。一块 KV 从写满到被驱逐会发出哪些事件，见[《KV 分层与共享》](/tiered-and-shared-kv-cache.html#32-路由怎样知道每块在哪)。
+路由器要知道哪个前缀在哪个实例上，得有一份缓存位置视图。它由各实例上报的事件拼成，不是全局一致的目录：丢事件、延迟、驱逐、节点重启之后如何校准，需要专门设计。一个 block 的 KV 从写满到被驱逐会发出哪些事件，见[《KV 分层与共享》](/tiered-and-shared-kv-cache.html#32-路由怎样知道每个-block-在哪)。
 
 #### 2.4 多轮对话：状态也可能从 D 流回 P
 
@@ -844,11 +844,11 @@ Table: 四种负载下 P 与 D 的配比
 - 可复用但可驱逐的缓存；
 - 传输缓冲区、图与其他工作空间。
 
-前缀共享时不能把每请求逻辑 KV 简单累加；真正消耗的是物理块并集及其他工作空间。观察 `KV usage` 时也要区分正在引用的块、可驱逐缓存和为接收保留的块。
+前缀共享时不能把每请求逻辑 KV 简单累加；真正消耗的是物理 block 并集及其他工作空间。观察 `KV usage` 时也要区分正在引用的 block、可驱逐缓存和为接收保留的 block。
 
 #### 3.5 P 的待交接 KV 占多少显存
 
-P 计算完成后还要保留源块。若 KV 产出速率近似稳定为 $$R_P$$ token/s，平均保留时长为 $$\overline T_{hold}$$，忽略共享与复制：
+P 计算完成后还要保留源 block。若 KV 产出速率近似稳定为 $$R_P$$ token/s，平均保留时长为 $$\overline T_{hold}$$，忽略共享与复制：
 
 $$
 M_{hold}\approx R_P\overline T_{hold}B_{\text{token}}
@@ -878,7 +878,7 @@ Table: 不同保留时长下，P 上待交接 KV 占多少显存
 - **D 跟得上**：每个 prompt 只留 0.2 秒，占用稳定在 0.17 GiB。
 - **D 每秒只能接 8 个**：每秒积压约 2.8 个，每张卡每秒多占约 0.22 GiB，不到 4 分钟就占满 50 GiB 的 KV 池。
 - **D 完全停住**：每秒多占约 0.85 GiB，约 1 分钟占满。
-- 池子满了以后，P 就分不到块给新请求，只能停下来等。图里没有算超时回收；vLLM 的回收规则见[第六章第 6 节](#6-状态源块租约与加载失败)。
+- 池子满了以后，P 就分不到 block 给新请求，只能停下来等。图里没有算超时回收；vLLM 的回收规则见[第六章第 6 节](#6-状态源-block-租约与加载失败)。
 
 ### 4. 独立扩缩容与背压：为什么局部扩容可能加剧拥塞
 
@@ -889,8 +889,8 @@ Table: 不同保留时长下，P 上待交接 KV 占多少显存
 %% 图：局部扩容加剧拥塞的循环：P 扩容抬高 KV 产出，D 或网络消费不足，交接排队反过来阻塞接纳，只有联合容量控制与背压能打断它
 flowchart TB
     A[P 扩容，提高 KV 产出] --> B[网络或 D 消费能力不足]
-    B --> C[交接排队，源块保留时间增长]
-    C --> D[P 空闲块减少，D 接收预留增加]
+    B --> C[交接排队，源 block 保留时间增长]
+    C --> D[P 空闲 block 减少，D 接收预留增加]
     D --> E[接纳受阻、超时或重算增加]
     E --> B
     F[联合容量控制与背压] -.->|限制新接纳 / 调整路由 / 扩瓶颈侧| A
@@ -902,7 +902,7 @@ P 扩容以后，KV 产出更快。D 或网络没有跟上，KV 就堆在 P 的�
 >
 > 「P 扩容反而更堵」是服务端的经典反模式：给线程池加线程、下游连接池不动，结果只是更快地把请求堆到下游，端到端延迟变差。
 >
-> 不同的是**积压压在显存里**。线程池里排队的是对象，内存成本和等待时间无关；这里排队的是一份一份的 KV，P 每多算一个 prompt 就多占一块显存直到被消费。积压到一定程度，P 不是「慢一点」，而是连新请求都接纳不了（本地块池没有空块）。
+> 不同的是**积压压在显存里**。线程池里排队的是对象，内存成本和等待时间无关；这里排队的是一份一份的 KV，P 每多算一个 prompt 就多占一块显存直到被消费。积压到一定程度，P 不是「慢一点」，而是连新请求都接纳不了（本地 `BlockPool` 没有空闲 block）。
 >
 > 所以单机上常用的「加大队列、让下游慢慢消化」在这里不行，等于把显存提前耗尽。必须把背压传回编排层，让它少往 P 送。
 
@@ -913,7 +913,7 @@ Pull 允许 D 先确认目标容量再读取，是一种局部安全措施；但
 系统可在四个位置传播背压：
 
 1. **接纳前**：根据 D 的可承诺容量、网络预算和排队估计，限制送入 P 的工作量；
-2. **交接前**：目标不足时不盲目分配，不让重试无限占用 P 源块；
+2. **交接前**：目标不足时不盲目分配，不让重试无限占用 P 源 block；
 3. **交接中**：控制在途请求数与字节数，而非只控制 HTTP 并发；
 4. **超时后**：取消相关阶段、完成必要清理，并限制重算与重试的放大。
 
@@ -931,7 +931,7 @@ Pull 允许 D 先确认目标容量再读取，是一种局部安全措施；但
 
 #### 4.3 缩容要先处理状态
 
-- **P**：先排空正在计算的请求，再等待交接的源块都被读完。
+- **P**：先排空正在计算的请求，再等待交接的源 block 都被读完。
 - **D**：通常要 drain 活跃生成，或使用额外的迁移 / 恢复机制。
 
 扩容也不是瞬时动作：要加载模型、预热图，新实例的缓存还是冷的。独立扩缩容提供自由度，但需要更强的协调来使用它。
@@ -943,7 +943,7 @@ Pull 允许 D 先确认目标容量再读取，是一种局部安全措施；但
 一次传输失败，D 上的其他请求还在正常生成。对受影响的请求有两种处理：
 
 - **fail**：报告请求失败，由上层决定是否重试。这样可以避免意外的 Prefill 工作冲击 D 的延迟目标。
-- **recompute**：保留可用前缀，对缺失或失效的范围在本地重算，再继续执行。attention 有前缀依赖，中间缺一块，它后面的范围也可能要跟着重算。
+- **recompute**：保留可用前缀，对缺失或失效的范围在本地重算，再继续执行。attention 有前缀依赖，中间缺一个 block，它后面的范围也可能要跟着重算。
 
 recompute 是可用性与隔离的取舍：请求可能获救，但 D 重新承担 Prefill，其他请求的 ITL 也可能受影响。大规模失败同时重算，会把网络故障变成计算拥塞，因此应配合重试预算、限流与降级。
 
@@ -952,7 +952,7 @@ recompute 是可用性与隔离的取舍：请求可能获救，但 D 重新承�
 | 故障位置 | 主要丢失或不确定的内容 | 处理重点 |
 |---|---|---|
 | P 计算前 / 中途失败 | Prompt 的计算结果未完成 | 换 P 重算，避免重复交付；已有缓存是否可用另查 |
-| P 完成但交接失败 | 源块是否仍有效、D 是否部分写入 | 失效检测、传输清理、保留有效前缀或重试 |
+| P 完成但交接失败 | 源 block 是否仍有效、D 是否部分写入 | 失效检测、传输清理、保留有效前缀或重试 |
 | D 等待 / 生成中失败 | D 的本地状态、生成进度与输出位置 | 重新安排执行，并判断恢复的是 prompt、生成上下文还是客户端流 |
 | Proxy 或客户端断连 | 请求是否仍在 P/D 执行、哪些 token 已交付 | 传播取消、清理双侧保留、明确重试与恢复语义 |
 
@@ -991,7 +991,7 @@ Table: 三类恢复策略的优势与成本
 **说明**：
 
 - **① 和 ② 算的 token 总数差不多**，时间差了约 30 倍。① 的 300 个要一步一个重新生成，② 把它们当成 prompt 一次算完。所以最值得保存的是已生成的 token id，它只有几 KB。
-- **③ 比 ② 再快约 80 ms**，代价是一直维护一份共享缓存。只存 prompt 的块时，输出的 300 个仍然要重算。
+- **③ 比 ② 再快约 80 ms**，代价是一直维护一份共享缓存。只存 prompt 的 block 时，输出的 300 个仍然要重算。
 - 图里的时间按新的 D 上没有别的请求估算。它如果正在服务别人，② 的 2350 个 token 会让那些请求卡一下。
 
 ## 六、vLLM 怎样实现：计算、状态、协同
@@ -1001,7 +1001,7 @@ Table: 三类恢复策略的优势与成本
 | 设计问题 | vLLM 里的落点 | 本章 |
 |---|---|---|
 | **计算如何拆** | 同一个 `vllm serve` 起两组实例，用 `kv_role` 区分生产者和消费者<br/>两侧各有完整的 Scheduler、KVCacheManager 和 Worker<br/>示例 Proxy 用 `max_tokens=1` 让 P 只做 Prefill | 第 1 节 |
-| **状态如何交接** | KV Connector：Scheduler 侧管匹配、分配和释放，Worker 侧管传输<br/>请求状态 `WAITING_FOR_REMOTE_KVS`<br/>源块租约与 `kv_load_failure_policy` | 第 2～7 节 |
+| **状态如何交接** | KV Connector：Scheduler 侧管匹配、分配和释放，Worker 侧管传输<br/>请求状态 `WAITING_FOR_REMOTE_KVS`<br/>源 block 租约与 `kv_load_failure_policy` | 第 2～7 节 |
 | **系统如何协同** | 实例向外提供交接参数、KV 事件和指标<br/>路由、P/D 配比、背压由外部系统负责 | 第 8 节 |
 
 Table: 三个设计问题在 vLLM 里的落点
@@ -1077,7 +1077,7 @@ P 收到 `max_tokens=1`，算完 prompt、采样一个 token 就结束。Proxy �
 
 - 这些字节覆盖多少输入 token、对应哪些本地 block；
 - 请求是否可以继续调度；
-- 结束后是否仍需保留源块。
+- 结束后是否仍需保留源 block。
 
 所以中间需要一层，把「字节搬完了」翻译成「请求可以继续了」。
 
@@ -1085,7 +1085,7 @@ P 收到 `max_tokens=1`，算完 prompt、采样一个 token 就结束。Proxy �
 
 | 层 | 回答的问题 | 具体管什么 | 不管什么 |
 |---|---|---|---|
-| **Serving 语义层** | 外部状态如何影响请求匹配、等待、执行与回收 | 匹配范围、加载状态、块的保留与释放 | 用的是 RDMA 还是文件 |
+| **Serving 语义层** | 外部状态如何影响请求匹配、等待、执行与回收 | 匹配范围、加载状态、block 的保留与释放 | 用的是 RDMA 还是文件 |
 | **KV 索引与缓存层** | 哪些内容存在、位于何处、能复用多少、何时失效 | 前缀的语义标识与范围、所在节点与存储层、插入与驱逐 | 目标端的数据是否已经就绪 |
 | **数据传输与存储层** | 字节如何搬运、保存与完成同步 | 内存注册、描述符、设备或主机中转、读写、完成同步 | 请求下一轮算几个 token |
 
@@ -1105,15 +1105,15 @@ Table: KV Transfer 的职责层次
 vLLM 用 `KVConnectorBase_V1` 定义第一层的契约。它要回答引擎的四个问题：
 
 - 当前请求在本地已匹配的前缀之外，还有多少 token 的状态可以从外部取得？
-- 这些状态是否需要异步加载，是否应先分配目标块并阻塞该请求？
+- 这些状态是否需要异步加载，是否应先分配目标 block 并阻塞该请求？
 - 哪些加载已经终结，哪些范围有效，哪些需要失败处理或重算？
-- 哪些本地状态需要保存，计算结束后对应块能否立即释放？
+- 哪些本地状态需要保存，计算结束后对应 block 能否立即释放？
 
 > **向上，把外部状态表达成引擎能理解的「匹配范围、加载状态与生命周期」；向下，把这些要求交给具体的查找、缓存、传输和存储实现。**
 
 「从 P 实例拉取 KV」「从 CPU 缓存恢复前缀」「从共享存储加载已有状态」都走同一个调度入口。它们对引擎的意义相似：减少本地重复计算，但在状态真正可用之前不能执行。
 
-相似不等于等价。直接交接要求源块保留到消费完成，普通缓存保存可能允许丢弃；同步加载与异步加载对调度的影响也不同。这些差异由 Connector 通过返回值和元数据告诉引擎。
+相似不等于等价。直接交接要求源 block 保留到消费完成，普通缓存保存可能允许丢弃；同步加载与异步加载对调度的影响也不同。这些差异由 Connector 通过返回值和元数据告诉引擎。
 
 ### 3. 状态：Connector 分成 Scheduler 侧和 Worker 侧
 
@@ -1135,11 +1135,11 @@ Table: kv_role 与 KVConnectorRole 的含义
 #### 3.2 两侧怎样配合
 
 ```mermaid
-%% 图：两侧 Connector 的协作：Scheduler-side 持有请求与块分配决策，Worker-side 访问 KV 张量，经元数据与执行结果闭环
+%% 图：两侧 Connector 的协作：Scheduler-side 持有请求与 block 分配决策，Worker-side 访问 KV 张量，经元数据与执行结果闭环
 flowchart TB
     subgraph CTRL[控制面：Scheduler 进程]
         S["<b>Scheduler</b><br/>• 接纳<br/>• token 预算<br/>• 请求状态"] <-->|匹配与生命周期契约| CS[Scheduler-side Connector]
-        S <-->|本地块分配与引用管理| K[KVCacheManager / BlockPool]
+        S <-->|本地 block 分配与引用管理| K[KVCacheManager / BlockPool]
         K -.->|分配结果经 Scheduler 交给 Connector| CS
     end
     subgraph DATA[数据面：Worker 进程]
@@ -1150,7 +1150,7 @@ flowchart TB
     CW --> T[具体传输 / 存储后端]
 ```
 
-Scheduler 侧持有请求和本地块分配决策，Worker 侧能访问实际 KV 张量。两侧不直接互发 RPC：去的元数据放在 `SchedulerOutput` 里，回来的完成与错误反馈放在执行结果里。具体实现也可以另有后台线程或侧通道。
+Scheduler 侧持有请求和本地 block 分配决策，Worker 侧能访问实际 KV 张量。两侧不直接互发 RPC：去的元数据放在 `SchedulerOutput` 里，回来的完成与错误反馈放在执行结果里。具体实现也可以另有后台线程或侧通道。
 
 #### 3.3 一步里各调用哪些方法
 
@@ -1160,7 +1160,7 @@ Scheduler 侧持有请求和本地块分配决策，Worker 侧能访问实际 KV
 
 **说明**：
 
-- **1～5 在 Scheduler 侧**：决定取多少、放到哪些块，打包发给 Worker。
+- **1～5 在 Scheduler 侧**：决定取多少、放到哪些 block，打包发给 Worker。
 - **6～8 在 Worker 侧**：异步加载在前向**之后**才提交，这样正在生成的请求不用等它。同步加载不同，这一步的前向就要用到，必须在前向之前启动。
 - **9～10 回到 Scheduler 侧**。传输通常跨好几步，第 8 步查到的，多半是前几步提交的请求。
 - **没有前向要跑时**，Worker 走 `no_forward()`，照样执行第 6～8 步。否则所有请求都在等 KV，没有前向，也就没人启动传输。
@@ -1171,14 +1171,14 @@ Scheduler 侧持有请求和本地块分配决策，Worker 侧能访问实际 KV
 |---|---|---|
 | 外部 Router | 跨实例请求编排、P / D 选择与池级接纳策略，提供必要的交接信息 | 不直接替 D 分配物理 block，不代替实例的最终容量检查 |
 | Scheduler | 本实例的请求状态、token 预算与接纳，结合外部加载结果决定何时可执行 | 不直接承担 GPU KV 的数据搬运 |
-| KVCacheManager / BlockPool | 本地块的分配、复用、引用与回收 | 不自动提供远端内容发现或全局 KV 目录 |
-| KV Connector | 把外部状态的匹配、取得、保存与交接生命周期接入本地引擎 | 不绕过本地块管理另造全局显存分配器，也不接管池级路由 |
+| KVCacheManager / BlockPool | 本地 block 的分配、复用、引用与回收 | 不自动提供远端内容发现或全局 KV 目录 |
+| KV Connector | 把外部状态的匹配、取得、保存与交接生命周期接入本地引擎 | 不绕过本地 block 管理另造全局显存分配器，也不接管池级路由 |
 
 Table: PD 分离中各组件负责什么、不替代什么
 
 Connector 报告有远端命中，并不代表 D 的本地容量一定足够；Router 已选择某个 D，也不代表它立即获得执行预算。这些局部约束仍由本地 Scheduler 与 KV 管理器检查。
 
-### 4. 状态：D 怎样匹配、分配目标块、等待
+### 4. 状态：D 怎样匹配、分配目标 block、等待
 
 #### 4.1 Scheduler 侧的几个入口
 
@@ -1187,18 +1187,18 @@ Connector 报告有远端命中，并不代表 D 的本地容量一定足够；R
 | 方法 | 它维护的交接要求 |
 |---|---|
 | `get_num_new_matched_tokens()` | 查询本地已匹配范围之外，外部能提供多少 token，以及是否异步加载；未知时可返回 `None` 让调度器稍后再查 |
-| `update_state_after_alloc()` | 在本地 block 分配后，把目标块与外部 KV 的加载需求关联起来 |
+| `update_state_after_alloc()` | 在本地 block 分配后，把目标 block 与外部 KV 的加载需求关联起来 |
 | `build_connector_meta()` | 生成本轮发送给 Worker 的 Connector 元数据 |
 | `update_connector_output()` | 处理 Worker 回传的完成、状态等信息 |
-| `request_finished()` / 多 group 版本 | 请求结束时判断是否仍需保留块，以及是否返回交接参数 |
+| `request_finished()` / 多 group 版本 | 请求结束时判断是否仍需保留 block，以及是否返回交接参数 |
 
 Table: KVConnectorBase_V1 Scheduler 侧的关键入口
 
 #### 4.2 一个请求在 D 上的七步
 
 1. **查外部前缀**：先查本地 Prefix Cache，再调用 `get_num_new_matched_tokens()`。NIXL pull 看到 `request.kv_transfer_params` 里的 `do_remote_prefill`，返回外部还能提供的 token 数和「要异步加载」。
-2. **分配目标块**：调用 `KVCacheManager.allocate_slots()`。
-3. **生成传输元数据**：`update_state_after_alloc()` 记下目标块，`build_connector_meta()` 打包发给 Worker。
+2. **分配目标 block**：调用 `KVCacheManager.allocate_slots()`。
+3. **生成传输元数据**：`update_state_after_alloc()` 记下目标 block，`build_connector_meta()` 打包发给 Worker。
 4. **进入 `WAITING_FOR_REMOTE_KVS`**。
 5. **Worker 报告接收完成**。
 6. **校验有效范围，恢复可调度状态**。
@@ -1222,11 +1222,11 @@ if load_kv_async:
 
 **说明**：
 
-- **它不进 running**，不占 running 名额，也不占 token budget，但目标块已经占上了。
+- **它不进 running**，不占 running 名额，也不占 token budget，但目标 block 已经占上了。
 - **`num_computed_tokens` 已经先记成预期值**。这只是记账，不证明字节已在本地；接收结束前，Scheduler 不会让它进入 forward。
 
 > [!NOTE] running 满了，也可以先开始传
-> 默认情况下，只有还有空的 running 名额时才启动加载。设置 `max_num_inflight_kv_loads` 以后，running 满了也可以先加载，等名额空出来就能直接跑；它同时限制有多少个请求占着块却还没运行。
+> 默认情况下，只有还有空的 running 名额时才启动加载。设置 `max_num_inflight_kv_loads` 以后，running 满了也可以先加载，等名额空出来就能直接跑；它同时限制有多少个请求占着 block 却还没运行。
 
 ### 5. 状态：握手、READ 与完成反馈
 
@@ -1263,17 +1263,17 @@ Worker 在初始化时先注册 KV 张量或传输缓冲区。D 第一次遇到�
 > [!NOTE] 减少描述符数量
 > 设 `VLLM_KV_CACHE_LAYOUT=BLHNC` 可以让一个 block 的各层 KV 在显存里连续，减少描述符数量，并非所有模型都支持。
 
-#### 5.3 从块号算出地址，提交 READ
+#### 5.3 从 block id 算出地址，提交 READ
 
-`kv_transfer_params` 里只有块号，没有显存地址。D 的 Worker 把两样东西拼起来：交接参数里的块号，和握手时拿到的基址、每块多长。用第四章的 3 块（prompt 40 个 token，block_size 16），P、D 都是 TP = 8：
+`kv_transfer_params` 里只有 block id，没有显存地址。D 的 Worker 把两样东西拼起来：交接参数里的 block id，和握手时拿到的基址、每个 block 多长。用第四章的 3 个 block（prompt 40 个 token，block_size 16），P、D 都是 TP = 8：
 
-![从 kv_transfer_params 的块号算出 P、D 两侧的显存地址](/img/in-post/prefill-decode-disaggregation-transfer-params.svg)
+![从 kv_transfer_params 的 block id 算出 P、D 两侧的显存地址](/img/in-post/prefill-decode-disaggregation-transfer-params.svg)
 
 **说明**：
 
-- **`remote_block_ids` 是 P 的块号**。D 自己的 5、6、7 来自本地分配，不在参数里。
-- **`remote_num_tokens` 是 40**，说明第 3 块只写了 8 个 token。两边 block size 不同时，D 靠它算出该读几块。
-- **每层一个基址**。默认布局按层分开存，所以一张卡要读 80 层 × 3 块 = 240 段。
+- **`remote_block_ids` 是 P 的 block id**。D 自己的 5、6、7 来自本地分配，不在参数里。
+- **`remote_num_tokens` 是 40**，说明第 3 个 block 只写了 8 个 token。两边 block size 不同时，D 靠它算出该读几个 block。
+- **每层一个基址**。默认布局按层分开存，所以一张卡要读 80 层 × 3 个 block = 240 段。
 - **地址是示意值**，真实的值由 P 分配显存时决定。
 
 `nixl/pull_worker.py` 使用 `make_prepped_xfer("READ", ...)` 建立读取，再通过 `transfer(handle)` 提交。提交后需要跟踪完成，函数返回不代表 D 可以安全运行。
@@ -1287,14 +1287,14 @@ NIXL 支持在两步之间也查一查传完没有：Worker 空下来时就轮�
 带回的字段有这些：
 
 - `finished_recving`：相应请求的接收处理已终结，可能成功，也可能失败，D 侧必须结合加载错误反馈判断；
-- `finished_sending`：生产侧可推进之前延迟的块释放；
-- `failed_recving` 与 `invalid_block_ids`：哪些请求、哪些目标块加载失败，用于失败处理或缩短可复用的有效前缀。
+- `finished_sending`：生产侧可推进之前延迟的 block 释放；
+- `failed_recving` 与 `invalid_block_ids`：哪些请求、哪些目标 block 加载失败，用于失败处理或缩短可复用的有效前缀。
 
 前两个字段只表示「处理结束了」，不保证成功。正常 READ 完成后，P 会收到远端的读完通知；但**租约过期也会进入 `finished_sending`**，这个集合里的请求不一定都被远端成功读完。
 
 #### 5.5 恢复调度，重算最后一个 token
 
-Scheduler 的 `_handle_blocked_waiting_request()` 检查接收完成集合，调用 `_update_waiting_for_remote_kv()`，再把状态从 `WAITING_FOR_REMOTE_KVS` 改回 `WAITING`；请求之前被抢占过（`num_preemptions` 非零）则改回 `PREEMPTED`。成功路径会把有效块登记为本地缓存，启用了前缀缓存时，后续请求可以复用。
+Scheduler 的 `_handle_blocked_waiting_request()` 检查接收完成集合，调用 `_update_waiting_for_remote_kv()`，再把状态从 `WAITING_FOR_REMOTE_KVS` 改回 `WAITING`；请求之前被抢占过（`num_preemptions` 非零）则改回 `PREEMPTED`。成功路径会把有效 block 登记为本地缓存，启用了前缀缓存时，后续请求可以复用。
 
 对于完整 prompt 命中，源码有这个处理：
 
@@ -1312,17 +1312,17 @@ elif request.num_computed_tokens == request.num_tokens:
 
 NIXL pull 以请求为单位等待远端 KV 就绪，再使该请求可调度，得到的是[第四章第 4 节](#4-传输优化拓扑粒度与计算通信重叠)的跨请求重叠。`KVConnectorBase_V1` 留出了逐层协作的接口 `wait_for_layer_load()` / `save_kv_layer()`，但 NIXL 的 pull / push 和 `OffloadingConnector` 对这两个方法都是空实现。LMCache 等实现要进一步看 adapter 与配置，不能由接口存在推断功能启用。
 
-### 6. 状态：源块租约与加载失败
+### 6. 状态：源 block 租约与加载失败
 
-#### 6.1 P 侧源块怎样保留、怎样释放
+#### 6.1 P 侧源 block 怎样保留、怎样释放
 
-`request_finished()` 的返回值允许 Connector 告诉 Scheduler：请求已结束，但块还不能立即释放。NIXL pull 对需要交接的源块执行这种延迟回收，并返回 `remote_block_ids`、`remote_engine_id`、`remote_request_id`、`remote_host`、`remote_port`、`tp_size`、`remote_blocks_expiry_time` 等交接参数。
+`request_finished()` 的返回值允许 Connector 告诉 Scheduler：请求已结束，但 block 还不能立即释放。NIXL pull 对需要交接的源 block 执行这种延迟回收，并返回 `remote_block_ids`、`remote_engine_id`、`remote_request_id`、`remote_host`、`remote_port`、`tp_size`、`remote_blocks_expiry_time` 等交接参数。
 
-D 成功读取后向 P 发送完成通知。D 有几个 rank 读这个 P rank，P 就要收齐几份通知。P 侧完成反馈最终让 Scheduler 释放相应引用。这里的释放是**交接保留引用的解除**，块若仍被其他请求引用，或者成为本地可复用缓存，不等于显存立即被擦除。
+D 成功读取后向 P 发送完成通知。D 有几个 rank 读这个 P rank，P 就要收齐几份通知。P 侧完成反馈最终让 Scheduler 释放相应引用。这里的释放是**交接保留引用的解除**，block 若仍被其他请求引用，或者成为本地可复用缓存，不等于显存立即被擦除。
 
 #### 6.2 租约：P 最多等多久
 
-P 不能因为 D 消失而无限保留，D 还在排队时也不能让源块过早过期。NIXL pull 用租约加心跳来定这个时间，由 `kv_connector_extra_config` 里的 `kv_lease_duration` 控制：
+P 不能因为 D 消失而无限保留，D 还在排队时也不能让源 block 过早过期。NIXL pull 用租约加心跳来定这个时间，由 `kv_connector_extra_config` 里的 `kv_lease_duration` 控制：
 
 | 参数 | 取值 | 默认 30 秒时 |
 |---|---|---:|
@@ -1335,15 +1335,15 @@ Table: NIXL pull 的租约参数（vLLM v0.35.0）
 
 按这组默认值，看三种情况：
 
-![三种情况下 P 上源块的保留时间：D 排队、D 崩溃、D 来晚了](/img/in-post/prefill-decode-disaggregation-lease-timeline.svg)
+![三种情况下 P 上源 block 的保留时间：D 排队、D 崩溃、D 来晚了](/img/in-post/prefill-decode-disaggregation-lease-timeline.svg)
 
 **说明**：
 
-- **D 在排队**：请求一到 D，D 就开始发心跳，每 5 秒一次。收到心跳后，到期时间变成「当时 + 20 秒」，原来的更晚就不变。所以 D 排了 38 秒，源块还在。
+- **D 在排队**：请求一到 D，D 就开始发心跳，每 5 秒一次。收到心跳后，到期时间变成「当时 + 20 秒」，原来的更晚就不变。所以 D 排了 38 秒，源 block 还在。
 - **D 崩溃**：最后一次心跳在第 11 秒，续到 31 秒。之后没有心跳，也没有读完通知，P 到期收回。崩溃以后，P 最多白占 30 秒。
 - **D 来晚了**：请求在 Proxy 手里时，D 还不知道有它，没有人发心跳。到 D 时租约已过，D 放弃读取。
 
-#### 6.3 D 怎样避免读到过期的块
+#### 6.3 D 怎样避免读到过期的 block
 
 P 把到期时间放在 `remote_blocks_expiry_time` 里交给 D，D 检查两次：
 
@@ -1352,18 +1352,18 @@ P 把到期时间放在 `remote_blocks_expiry_time` 里交给 D，D 检查两次
 
 两种情况都按加载失败处理，计入 `vllm:nixl_num_declined_expired_reads`。
 
-这样，过期后被别的请求复用的块不会被 D 当成有效 KV 使用。Proxy 在 P 返回之后、转给 D 之前压着请求太久，是这个指标上涨的常见原因。
+这样，过期后被别的请求复用的 block 不会被 D 当成有效 KV 使用。Proxy 在 P 返回之后、转给 D 之前压着请求太久，是这个指标上涨的常见原因。
 
 #### 6.4 加载失败：fail 还是 recompute
 
 `kv_load_failure_policy` 决定 D 加载失败后怎么办，默认是 `"fail"`，可设为 `"recompute"`。设成 `recompute` 时从哪里开始重算，要看 Connector 怎样上报：
 
-- **NIXL 按请求上报**（`failed_recving`）。`Scheduler._handle_failed_recving()` 把这个请求的 `num_computed_tokens` 直接清零，已经分配的块全部归还，请求重新排队。再次调度时，它和新请求一样查一次本地前缀缓存：能命中多少算多少，其余在 D 本地重算。上一次命中过的块如果已经被驱逐，这次就要从头算。
-- **有的 Connector 按块上报**（`invalid_block_ids`）。`_update_requests_with_invalid_blocks()` 保留第一个坏块之前的部分，从坏块开始重算。
+- **NIXL 按请求上报**（`failed_recving`）。`Scheduler._handle_failed_recving()` 把这个请求的 `num_computed_tokens` 直接清零，已经分配的 block 全部归还，请求重新排队。再次调度时，它和新请求一样查一次本地前缀缓存：能命中多少算多少，其余在 D 本地重算。上一次命中过的 block 如果已经被驱逐，这次就要从头算。
+- **有的 Connector 按 block 上报**（`invalid_block_ids`）。`_update_requests_with_invalid_blocks()` 保留第一个坏 block 之前的部分，从坏 block 开始重算。
 
-按请求上报时，重算多少取决于排队期间发生了什么。下面是一个 520 token 的 prompt，D 本地命中 2 块，其余 6 块从 P 读：
+按请求上报时，重算多少取决于排队期间发生了什么。下面是一个 520 token 的 prompt，D 本地命中 2 个 block，其余 6 个 block 从 P 读：
 
-![READ 失败后 8 个块和 num_computed_tokens 的变化：本地 2 块还在与已被占走两种结果](/img/in-post/prefill-decode-disaggregation-load-failure.svg)
+![READ 失败后 8 个 block 和 num_computed_tokens 的变化：本地 2 个 block 还在与已被占走两种结果](/img/in-post/prefill-decode-disaggregation-load-failure.svg)
 
 **说明**：
 
@@ -1374,26 +1374,26 @@ P 把到期时间放在 `remote_blocks_expiry_time` 里交给 D，D 检查两次
 
 #### 6.5 两条状态机合起来看
 
-把第 4 到 6 节的状态变化合起来看，P 侧的源块和 D 侧的请求各走一条独立的状态机，只在「D 读源块」和「D 通知读完」两个点上耦合。两条链上各有一个分叉，分别对应租约过期和加载失败：
+把第 4 到 6 节的状态变化合起来看，P 侧的源 block 和 D 侧的请求各走一条独立的状态机，只在「D 读源 block」和「D 通知读完」两个点上耦合。两条链上各有一个分叉，分别对应租约过期和加载失败：
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 320}}}%%
-%% 图：P 侧源块与 D 侧请求的两条状态机：只在「D 读源块」与「D 通知读完」两点耦合，各有租约过期与加载失败的分叉
+%% 图：P 侧源 block 与 D 侧请求的两条状态机：只在「D 读源 block」与「D 通知读完」两点耦合，各有租约过期与加载失败的分叉
 flowchart TB
-    subgraph PSIDE["P 侧：源块生命周期"]
-        P1["<b>计算中</b><br/>Prefill 写入源块"] --> P2["<b>请求结束、响应已返回</b><br/>• request_finished() 要求延迟释放<br/>• 附带 remote_block_ids 等交接参数"]
+    subgraph PSIDE["P 侧：源 block 生命周期"]
+        P1["<b>计算中</b><br/>Prefill 写入源 block"] --> P2["<b>请求结束、响应已返回</b><br/>• request_finished() 要求延迟释放<br/>• 附带 remote_block_ids 等交接参数"]
         P2 --> P3["<b>保留中</b><br/>• 等待远端读取<br/>• 租约 30 s，心跳续期"]
         P3 -->|"收到 D 的读取完成通知"| P4["finished_sending"]
         P3 -->|"租约过期<br/>（未确认 D 已读完）"| P4
-        P4 --> P5["<b>解除交接保留引用</b><br/>块可复用为本地缓存或回收"]
+        P4 --> P5["<b>解除交接保留引用</b><br/>block 可复用为本地缓存或回收"]
     end
-    subgraph DSIDE["D 侧：请求与目标块状态"]
-        D1["<b>收到带 do_remote_prefill 的请求</b><br/>• get_num_new_matched_tokens()<br/>• 报告外部可提供范围"] --> D2["<b>分配目标块</b><br/>• update_state_after_alloc()<br/>• 可寻址、不可读"]
+    subgraph DSIDE["D 侧：请求与目标 block 状态"]
+        D1["<b>收到带 do_remote_prefill 的请求</b><br/>• get_num_new_matched_tokens()<br/>• 报告外部可提供范围"] --> D2["<b>分配目标 block</b><br/>• update_state_after_alloc()<br/>• 可寻址、不可读"]
         D2 --> D3["<b>WAITING_FOR_REMOTE_KVS</b><br/>• Worker 握手<br/>• 检查租约剩余时间<br/>• 提交 READ"]
-        D3 -->|"finished_recving<br/>且无错误块"| D4["<b>更新有效范围</b><br/>解除阻塞，回到可调度"]
-        D3 -->|"带错误块，或租约<br/>快到期而放弃读取"| D5{"kv_load_failure_policy"}
+        D3 -->|"finished_recving<br/>且无错误 block"| D4["<b>更新有效范围</b><br/>解除阻塞，回到可调度"]
+        D3 -->|"带错误 block，或租约<br/>快到期而放弃读取"| D5{"kv_load_failure_policy"}
         D5 -->|"fail"| D6["<b>请求失败</b><br/>交由上层重试"]
-        D5 -->|"recompute"| D7["<b>已算的清零、块归还</b><br/>重新查本地前缀缓存，其余本地重算"]
+        D5 -->|"recompute"| D7["<b>已算的清零、block 归还</b><br/>重新查本地前缀缓存，其余本地重算"]
         D4 --> D8["<b>末输入 token 前向</b><br/>进入普通 Decode"]
         D7 --> D8
     end
@@ -1408,7 +1408,7 @@ flowchart TB
 **说明**：
 
 - **D 侧的 `fail` / `recompute`** 是显式配置的失败策略，请求最终要么失败，要么在本地补算。
-- **P 侧的租约过期**只是把源块放回可回收状态，不区分 D 是否已经读完。所以判断「来不来得及读」的责任在 D：快到期就不读，直接走加载失败的分支。
+- **P 侧的租约过期**只是把源 block 放回可回收状态，不区分 D 是否已经读完。所以判断「来不来得及读」的责任在 D：快到期就不读，直接走加载失败的分支。
 - 两条状态机之间没有第三条「全局事务」把它们绑在一起，靠的是心跳、到期时间和读完通知这三样信息。
 
 ### 7. 状态：一次 NIXL pull 请求的完整时序
@@ -1416,7 +1416,7 @@ flowchart TB
 以下限定为**成功交接路径**：标准 attention、D 无可复用本地前缀、使用示例 Proxy，P 的输出 token 不直接返回客户端。图中完成通知与 D 的后续执行可以并行推进，不要求 P 等到客户端收到首 token 才释放。
 
 ```mermaid
-%% 图：一次 NIXL pull 请求的完整时序：P prefill 后保留源块，D 分配目标块、READ 取回 KV，接收完成后继续生成
+%% 图：一次 NIXL pull 请求的完整时序：P prefill 后保留源 block，D 分配目标 block、READ 取回 KV，接收完成后继续生成
 sequenceDiagram
     participant C as 客户端
     participant R as Proxy
@@ -1425,12 +1425,12 @@ sequenceDiagram
     participant DW as D Worker / Connector
     C->>R: 原始生成请求
     R->>P: do_remote_decode=true，max_tokens=1
-    P->>P: Prefill、采样，保留待交接源块
+    P->>P: Prefill、采样，保留待交接源 block
     P-->>R: kv_transfer_params
     R->>DS: 原请求与远端交接参数，经 D API / EngineCore
-    DS->>DS: 查询匹配、分配目标块、等待远端 KV
+    DS->>DS: 查询匹配、分配目标 block、等待远端 KV
     DS->>DW: Connector metadata
-    DW-->>P: 心跳，续源块租约
+    DW-->>P: 心跳，续源 block 租约
     DW->>P: 必要的握手，检查租约，NIXL READ
     P-->>DW: KV 数据
     par 接收端推进
@@ -1468,15 +1468,15 @@ vLLM 不包含池级的路由和控制。它向外提供信息和开关，由外
 | 多轮复用 | `bidirectional_kv_xfer`：P 可以从 D 拉回已有的 KV | 记住每个对话上次的交接参数 |
 | 容量配比与扩缩容 | 单实例的吞吐与延迟指标 | 决定 P、D 各几个实例，何时扩缩 |
 | 背压 | 单实例的接纳上限，如 `--max-num-queued-reqs` | 按 D 的容量限制送进 P 的请求 |
-| 失败与恢复 | `kv_load_failure_policy`、源块租约 | 重试、取消、流式续接 |
+| 失败与恢复 | `kv_load_failure_policy`、源 block 租约 | 重试、取消、流式续接 |
 
 Table: 系统协同中 vLLM 与外部系统的分工
 
 **说明**：
 
 - **示例 Proxy 只做轮流分配**。`toy_proxy_server.py` 依次选下一个 P 和下一个 D，不看负载，也不看缓存，只适合验证功能。生产环境用 [vLLM Router](https://github.com/vllm-project/router)（vLLM 组织自己的路由器，支持 PD 路由），或 llm-d、Dynamo 这类更大的系统，各自覆盖的部分不同。
-- **KV 事件只提供观察能力**。Connector 的 `take_events()` 与本地块事件不一定发布相同粒度的信息，用之前要核对。
-- **双向传输**默认关闭，两侧都要打开，并且要求 PP = 1。D 上的块保留 `decoder_kv_blocks_ttl`（默认 480 秒，心跳不续期）；远端能提供的 token 少于 `kv_recompute_threshold`（默认 64）时，P 直接重算。配套的有状态 Proxy 是 `examples/disaggregated/disaggregated_serving/disagg_proxy_multiturn.py`，它保存 D 返回的交接参数，下一轮交给 P。
+- **KV 事件只提供观察能力**。Connector 的 `take_events()` 与本地 block 事件不一定发布相同粒度的信息，用之前要核对。
+- **双向传输**默认关闭，两侧都要打开，并且要求 PP = 1。D 上的 block 保留 `decoder_kv_blocks_ttl`（默认 480 秒，心跳不续期）；远端能提供的 token 少于 `kv_recompute_threshold`（默认 64）时，P 直接重算。配套的有状态 Proxy 是 `examples/disaggregated/disaggregated_serving/disagg_proxy_multiturn.py`，它保存 D 返回的交接参数，下一轮交给 P。
 - **vLLM 的加载失败回退只覆盖恢复 Prompt KV 这一部分**，没有完整的跨实例流式故障恢复。已经生成了几百个 token 之后 D 崩溃，要靠上层重放或快照。
 
 ## 七、综合判断：如何组合架构，何时值得分离
@@ -1594,7 +1594,7 @@ Table: 16 张 H100 上共置与 PD 分离的对比（估算）
 - **再控制负载**：用相同输入/输出长度分布、突发模型和前缀复用分布；分别报告冷缓存、热缓存与新连接握手成本。
 - **扫描到达率**：不要只测无上限并发的吞吐点；找出 TTFT 和 TPOT / ITL 的 SLO 开始失效的位置。固定并发的闭环压测可能掩盖过载排队，需说明采用的负载模型。
 - **报告完整结果**：成功率、吞吐、Goodput、分位数、资源量与成本，纳入超时、失败、重试与取消，而不是只统计成功传输。
-- **主动注入故障**：传输失败、P 源块过期、D 容量耗尽、客户端取消，观察是否泄漏、是否造成重算风暴、是否破坏其他请求的 ITL。
+- **主动注入故障**：传输失败、P 源 block 过期、D 容量耗尽、客户端取消，观察是否泄漏、是否造成重算风暴、是否破坏其他请求的 ITL。
 
 最终选择的不是一条离线吞吐最高的曲线，而是**在目标负载与服务约束下，能持续提供服务且成本可接受的配置范围**。
 
@@ -1617,7 +1617,7 @@ NIXL 的传输时间、描述符数、失败与过期次数都有指标（`vllm:
 | 问题 | 核心答案 | 必须同时记住的代价 |
 |---|---|---|
 | **计算如何拆** | 分开两阶段的执行资源，减少直接干扰，获得不同 batch、并行度与容量配置的自由 | 权重 / 容量共享减少、资源可能碎片化，增加交接工作 |
-| **状态如何交接** | 用明确契约连接本地块管理、远端映射、传输完成与释放时机 | 匹配不等于就绪，计算结束不等于块可回收；数据与控制协议都需要正确 |
+| **状态如何交接** | 用明确契约连接本地 block 管理、远端映射、传输完成与释放时机 | 匹配不等于就绪，计算结束不等于 block 可回收；数据与控制协议都需要正确 |
 | **系统如何协同** | 联合考虑路由、缓存亲和性、P / 网络 / D 容量、背压与恢复 | 各组件局部高效不保证端到端 SLO，扩缩容和重试可能相互放大 |
 
 Table: 三个设计问题的核心答案与代价
@@ -1629,7 +1629,7 @@ Table: 三个设计问题的核心答案与代价
 ### 2. 回顾完整请求链路及关键约束
 
 1. 路由与接纳：选 P / D 组合，确认容量和兼容性
-2. P 计算：生成 KV，结束请求不等于立即释放源块
+2. P 计算：生成 KV，结束请求不等于立即释放源 block
 3. 状态交接：分配目标、建立映射、传输与完成确认
 4. D 接续：就绪后参与本地调度，持续生成并增长 KV
 5. 输出与回收：交付客户端、解除引用、保留或驱逐缓存
@@ -1645,7 +1645,7 @@ Table: 三个设计问题的核心答案与代价
 | PD 共置 / 单机，PD 分离 / 跨节点 | 前者描述阶段是否共享实例资源域，后者描述物理部署位置 |
 | 局部 Scheduler / 外部 Router | 前者决定本实例下一步算什么，后者决定请求在哪些实例执行；各自需要资源检查 |
 | 本地 KV 管理 / 分布式缓存目录 | 两个本地池不会自动变成一个共享池，跨实例发现与复用是额外能力 |
-| 传输提交 / 传输完成 / 请求完成 | 三个不同的时刻，对数据有效性和块回收含义不同 |
+| 传输提交 / 传输完成 / 请求完成 | 三个不同的时刻，对数据有效性和 block 回收含义不同 |
 | 跨请求重叠 / 单请求延迟隐藏 | GPU 在算别人，不代表当前请求已经不用等自己的 KV |
 | Raw throughput / Goodput | 完成多少工作，与多少请求在所有选定 SLO 下有效完成，不是同一指标 |
 | KV 可重建 / 流式生成可无损恢复 | 后者还需要生成历史、输出位置和相关执行状态 |
@@ -1681,11 +1681,11 @@ Table: PD 分离中容易混淆的概念
 
    </details>
 
-4. 「匹配不等于就绪」「计算结束不等于块可回收」各防什么错误？
+4. 「匹配不等于就绪」「计算结束不等于 block 可回收」各防什么错误？
 
    <details markdown="1"><summary>答案</summary>
 
-   前者：D 的 Scheduler 看到请求已分配块就开始 decode，但 KV 还在传，读到的是没写完的数据；要等传输完成才能重新调度。后者：P 侧请求一结束就释放源块，D 还没读完，READ 到的是已被复用的块；要等 D 的读完通知再释放。D 迟迟不来，P 靠租约回收；D 读之前检查到期时间，避免读到被复用的块。
+   前者：D 的 Scheduler 看到请求已分配 block 就开始 decode，但 KV 还在传，读到的是没写完的数据；要等传输完成才能重新调度。后者：P 侧请求一结束就释放源 block，D 还没读完，READ 到的是已被复用的 block；要等 D 的读完通知再释放。D 迟迟不来，P 靠租约回收；D 读之前检查到期时间，避免读到被复用的 block。
 
    </details>
 
@@ -1701,10 +1701,10 @@ Table: PD 分离中容易混淆的概念
 
    <details markdown="1"><summary>答案</summary>
 
-   兼容性：模型与 vLLM 版本、量化 / dtype、block size、TP 布局与 KV head 映射；容量：P 的 token budget 与队列、D 的空闲 KV 块、网络带宽；还有缓存亲和（前缀已在哪个 P、哪个 D）。局部最优可能让 P 全忙而 D 空闲，或传输拥塞，或重试与扩缩容互相放大，SLO 要在池级联合看。
+   兼容性：模型与 vLLM 版本、量化 / dtype、block size、TP 布局与 KV head 映射；容量：P 的 token budget 与队列、D 的空闲 KV block、网络带宽；还有缓存亲和（前缀已在哪个 P、哪个 D）。局部最优可能让 P 全忙而 D 空闲，或传输拥塞，或重试与扩缩容互相放大，SLO 要在池级联合看。
 
    </details>
 
-[^q0]: 要搬到 Decode 实例。Llama-3-70B 一个 2050 token 的 prompt，KV 约 641 MiB，TP=8 时每个 rank 约 80 MiB；每个 rank 有自己的 400 Gb/s 网卡约 1.7 ms，共用一张约 13.4 ms（理论下界）。vLLM 用 KV Connector 完成：Scheduler 侧决定匹配哪些范围、分配哪些块，Worker 侧注册内存、握手、传输、报告完成。NIXL pull 路径由 D 分配好块后读取 P 的源块，P 等到 D 读完才释放。详见[第四章](#四状态如何交接从请求契约到-kv-传输)、[第六章](#六vllm-怎样实现计算状态协同)。
-[^q1]: 等 KV **到齐**之后。D 收到请求、分配好块不代表 KV 已到，Scheduler 把请求挂在 `WAITING_FOR_REMOTE_KVS`，Worker 报告接收完成后才放回可调度的队列，再重算最后一个输入 token，得到首 token。详见[第四章](#四状态如何交接从请求契约到-kv-传输)、[第六章第 4 节](#4-状态d-怎样匹配分配目标块等待)。
+[^q0]: 要搬到 Decode 实例。Llama-3-70B 一个 2050 token 的 prompt，KV 约 641 MiB，TP=8 时每个 rank 约 80 MiB；每个 rank 有自己的 400 Gb/s 网卡约 1.7 ms，共用一张约 13.4 ms（理论下界）。vLLM 用 KV Connector 完成：Scheduler 侧决定匹配哪些范围、分配哪些 block，Worker 侧注册内存、握手、传输、报告完成。NIXL pull 路径由 D 分配好 block 后读取 P 的源 block，P 等到 D 读完才释放。详见[第四章](#四状态如何交接从请求契约到-kv-传输)、[第六章](#六vllm-怎样实现计算状态协同)。
+[^q1]: 等 KV **到齐**之后。D 收到请求、分配好 block 不代表 KV 已到，Scheduler 把请求挂在 `WAITING_FOR_REMOTE_KVS`，Worker 报告接收完成后才放回可调度的队列，再重算最后一个输入 token，得到首 token。详见[第四章](#四状态如何交接从请求契约到-kv-传输)、[第六章第 4 节](#4-状态d-怎样匹配分配目标-block等待)。
 [^q2]: 不该无限接收。P 继续 Prefill 只会堆积传不出去的 KV：D 每秒比 P 少接 3 个请求，P 每张卡 50 GiB 的 KV 池不到 4 分钟就占满。背压要由外部的 Proxy / Router 负责：按 D 的可用容量限制送进 P 的请求，D 满了就限流、排队或换别的 D。两侧的 Scheduler 只管自己的实例。详见[第五章](#五系统如何协同从单请求正确到集群高效)、[第六章第 8 节](#8-协同vllm-提供什么外部系统负责什么)。

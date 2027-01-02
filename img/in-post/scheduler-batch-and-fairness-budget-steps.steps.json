@@ -19,7 +19,7 @@
    }
   },
   {
-   "caption": "allocate_slots 分到 KV 块，A 记入本轮，预算 512 − 400 = 112。",
+   "caption": "allocate_slots 分到 KV block，A 记入本轮，预算 512 − 400 = 112。",
    "code": "token_budget -= num_new_tokens",
    "show": [
     "ba-A"

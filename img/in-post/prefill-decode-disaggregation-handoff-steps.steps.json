@@ -2,7 +2,7 @@
  "version": 1,
  "steps": [
   {
-   "caption": "P 做 Prefill：40 个 token 写进源块 17、18、19（16 + 16 + 8）。此刻 D 还不知道这个请求。",
+   "caption": "P 做 Prefill：40 个 token 写进源 block 17、18、19（16 + 16 + 8）。此刻 D 还不知道这个请求。",
    "show": [
     "l0",
     "p0-17",
@@ -13,7 +13,7 @@
    ]
   },
   {
-   "caption": "P 的请求 max_tokens=1，采样完就结束。request_finished 发现有块要交接，返回「延迟释放」，块进入保留；响应里的 kv_transfer_params 带着 remote_block_ids [17, 18, 19]，Proxy 把它附到原请求上发给 D。",
+   "caption": "P 的请求 max_tokens=1，采样完就结束。request_finished 发现有 block 要交接，返回「延迟释放」，block 进入保留；响应里的 kv_transfer_params 带着 remote_block_ids [17, 18, 19]，Proxy 把它附到原请求上发给 D。",
    "code": "delay_free_blocks = any(len(group) > 0 for group in block_ids)",
    "show": [
     "l1",
@@ -33,7 +33,7 @@
    }
   },
   {
-   "caption": "D 的 get_num_new_matched_tokens 报告外部能提供 40 个 token、异步加载；allocate_slots 分到目标块 5、6、7，但不登记 hash（delay_cache_blocks）。请求进入 WAITING_FOR_REMOTE_KVS，num_computed_tokens 先记成 40：可寻址不等于可读。",
+   "caption": "D 的 get_num_new_matched_tokens 报告外部能提供 40 个 token、异步加载；allocate_slots 分到目标 block 5、6、7，但不登记 hash（delay_cache_blocks）。请求进入 WAITING_FOR_REMOTE_KVS，num_computed_tokens 先记成 40：可寻址不等于可读。",
    "code": "request.status = RequestStatus.WAITING_FOR_REMOTE_KVS",
    "show": [
     "l2",
@@ -80,7 +80,7 @@
    }
   },
   {
-   "caption": "Worker 轮询到传输状态 DONE，把请求放进 finished_recving，随执行结果回到 Scheduler。目标块此刻才可读。",
+   "caption": "Worker 轮询到传输状态 DONE，把请求放进 finished_recving，随执行结果回到 Scheduler。目标 block 此刻才可读。",
    "code": "if xfer_state == \"DONE\":",
    "show": [
     "l4",
@@ -107,7 +107,7 @@
    }
   },
   {
-   "caption": "下一次 schedule() 里 _handle_blocked_waiting_request 调 _update_waiting_for_remote_kv：cache_blocks 登记 2 个满块，整段 prompt 都命中，num_computed_tokens 从 40 退到 39。状态改回 WAITING（被抢占过的请求改回 PREEMPTED）。",
+   "caption": "下一次 schedule() 里 _handle_blocked_waiting_request 调 _update_waiting_for_remote_kv：cache_blocks 登记 2 个满 block，整段 prompt 都命中，num_computed_tokens 从 40 退到 39。状态改回 WAITING（被抢占过的请求改回 PREEMPTED）。",
    "code": "request.num_computed_tokens = request.num_tokens - 1",
    "show": [
     "ds4",
@@ -121,7 +121,7 @@
    }
   },
   {
-   "caption": "调度器选中它，状态变 RUNNING。本轮只算第 40 个 token：它的 KV 重写进块 7 第 7 格（从 0 数），得到 logits，采样出客户端看到的首 token。此时 P 的源块还在保留中，两侧同时占着这份 KV。",
+   "caption": "调度器选中它，状态变 RUNNING。本轮只算第 40 个 token：它的 KV 重写进 block 7 第 7 格（从 0 数），得到 logits，采样出客户端看到的首 token。此时 P 的源 block 还在保留中，两侧同时占着这份 KV。",
    "code": "request.status = RequestStatus.RUNNING",
    "show": [
     "l5",
@@ -154,7 +154,7 @@
    }
   },
   {
-   "caption": "P 的 Scheduler 处理 finished_sending，释放 17、18、19 的交接保留引用；开着 Prefix Cache 时，满块 17、18 带着 hash 追加到空闲队列尾，未满的 19 插到队首。D 继续 Decode，块 7 接着往后写。",
+   "caption": "P 的 Scheduler 处理 finished_sending，释放 17、18、19 的交接保留引用；开着 Prefix Cache 时，满 block 17、18 带着 hash 追加到空闲队列尾，未满的 19 插到队首。D 继续 Decode，block 7 接着往后写。",
    "code": "self._free_blocks(self.requests[req_id])",
    "show": [
     "l6",

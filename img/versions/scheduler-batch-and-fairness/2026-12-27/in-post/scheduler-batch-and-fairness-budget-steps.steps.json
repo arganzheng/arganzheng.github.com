@@ -1,0 +1,125 @@
+{
+ "version": 1,
+ "steps": [
+  {
+   "caption": "running 循环先看 A：还差 400，预算 512，num_new_tokens = min(400, 512) = 400，A 的 400 个 Prompt token 本轮一次算完。",
+   "code": "num_new_tokens = min(num_new_tokens, token_budget)",
+   "show": [
+    "bb-A",
+    "n-A"
+   ],
+   "move": {
+    "bb-A": "b0"
+   },
+   "merge": {
+    "n-A": [
+     "rem-A",
+     "b0"
+    ]
+   }
+  },
+  {
+   "caption": "allocate_slots 分到 KV 块，A 记入本轮，预算 512 − 400 = 112。",
+   "code": "token_budget -= num_new_tokens",
+   "show": [
+    "ba-A"
+   ],
+   "merge": {
+    "ba-A": [
+     "bb-A",
+     "n-A"
+    ]
+   }
+  },
+  {
+   "caption": "B 是 Decode，还差 1：min(1, 112) = 1，预算剩 111。",
+   "code": "request.num_tokens_with_spec",
+   "show": [
+    "bb-B",
+    "n-B",
+    "ba-B"
+   ],
+   "move": {
+    "bb-B": "ba-A"
+   },
+   "merge": {
+    "n-B": [
+     "rem-B",
+     "ba-A"
+    ],
+    "ba-B": [
+     "ba-A",
+     "rem-B"
+    ]
+   }
+  },
+  {
+   "caption": "C 同样推进 1 个，预算剩 110。running 里三个请求都排上了，循环结束。",
+   "code": "while req_index < len(self.running) and token_budget > 0:",
+   "show": [
+    "bb-C",
+    "n-C",
+    "ba-C"
+   ],
+   "move": {
+    "bb-C": "ba-B"
+   },
+   "merge": {
+    "n-C": [
+     "rem-C",
+     "ba-B"
+    ],
+    "ba-C": [
+     "ba-B",
+     "rem-C"
+    ]
+   }
+  },
+  {
+   "caption": "本轮没有抢占，进入 waiting 循环。D 没有命中 Prefix Cache，还差 300 − 0 = 300；min(300, 110) = 110，D 只算前 110 个 Prompt token（Chunked Prefill）。",
+   "code": "num_new_tokens = request.num_tokens - num_computed_tokens",
+   "show": [
+    "bb-D",
+    "n-D"
+   ],
+   "move": {
+    "bb-D": "ba-C"
+   },
+   "merge": {
+    "n-D": [
+     "rem-D",
+     "ba-C"
+    ]
+   }
+  },
+  {
+   "caption": "预算 110 − 110 = 0，while 条件 token_budget > 0 不成立，waiting 循环停下。本轮 400 + 1 + 1 + 110 = 512：一个 Mixed Batch。",
+   "code": "while (self.waiting or self.skipped_waiting) and token_budget > 0:",
+   "show": [
+    "ba-D",
+    "bar-A",
+    "bar-B",
+    "bar-C",
+    "bar-D"
+   ],
+   "merge": {
+    "ba-D": [
+     "bb-D",
+     "n-D"
+    ],
+    "bar-A": [
+     "n-A"
+    ],
+    "bar-B": [
+     "n-B"
+    ],
+    "bar-C": [
+     "n-C"
+    ],
+    "bar-D": [
+     "n-D"
+    ]
+   }
+  }
+ ]
+}

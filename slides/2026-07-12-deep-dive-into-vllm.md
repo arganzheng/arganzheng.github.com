@@ -44,7 +44,7 @@ transition: slide
 | 相比 v0.27.1 的变化 | 涉及 |
 |---|---|
 | 旧的 `gpu_model_runner.py` 删除，执行代码都在 `vllm/v1/worker/gpu/` | 07 · 13 |
-| 占着 KV 块的等待请求单独排队、优先调度 | 05 · 10 |
+| 占着 KV block 的等待请求单独排队、优先调度 | 05 · 10 |
 | 前缀哈希默认有固定的起始值，多实例算出同样的键 | 06 · 11 |
 | ≥160 GB 显存的卡在线服务默认 `max_num_batched_tokens` 16384；H100 仍是 8192 | 05 · 16 |
 | KV 池按预热后实测剩余的显存来定，`gpu_memory_utilization` 默认 1.0（NVIDIA 卡） | 06 · 16 |
@@ -78,7 +78,7 @@ flowchart TB
 ![5 个请求、7 个 token 从调度到返回，走完一步](/img/in-post/deep-dive-into-vllm-one-step.svg){: style="max-height: 540px"}
 
 <aside class="notes" markdown="1">
-原文：[/deep-dive-into-vllm.html#核心三篇怎样配合5-个请求走完一步](/deep-dive-into-vllm.html#核心三篇怎样配合5-个请求走完一步)。R0 刚进来，prompt 3 个 token；R1–R4 在生成，各 1 个。块 4 格（vLLM v0.35.0 默认 64）。R1 占块 3 和块 1，不相邻；它的新 token 在位置 6，是第 2 块的第 3 格，写到 1 × 4 + 2 = 6。R0 的前两个 token 只留下 KV，不采样。
+原文：[/deep-dive-into-vllm.html#核心三篇怎样配合5-个请求走完一步](/deep-dive-into-vllm.html#核心三篇怎样配合5-个请求走完一步)。R0 刚进来，prompt 3 个 token；R1–R4 在生成，各 1 个。block 4 格（vLLM v0.35.0 默认 64）。R1 占 block 3 和 block 1，不相邻；它的新 token 在位置 6，是第 2 个 block 的第 3 格，写到 1 × 4 + 2 = 6。R0 的前两个 token 只留下 KV，不采样。
 </aside>
 
 <!-- v -->
@@ -88,7 +88,7 @@ flowchart TB
 ![一个 vLLM 实例里的对象：按所在进程和显存摆放，颜色表示活多久](/img/in-post/deep-dive-into-vllm-instance-objects.svg){: style="max-height: 500px"}
 
 <aside class="notes" markdown="1">
-原文：[/deep-dive-into-vllm.html#一个实例里住着什么](/deep-dive-into-vllm.html#一个实例里住着什么)。块池活到实例关闭，块借给请求；调度结果只活一步；调度器和 Worker 靠整数块号对上。
+原文：[/deep-dive-into-vllm.html#一个实例里住着什么](/deep-dive-into-vllm.html#一个实例里住着什么)。KV 池活到实例关闭，block 借给请求；调度结果只活一步；调度器和 Worker 靠整数 block id 对上。
 </aside>
 
 <!-- v -->
@@ -242,7 +242,7 @@ flowchart TB
 ```
 
 <aside class="notes" markdown="1">
-原文：[/vllm-architecture-overview.html#2-控制面与数据面过界的是-id数量和参数](/vllm-architecture-overview.html#2-控制面与数据面过界的是-id数量和参数)。向下的 `SchedulerOutput`：第一次被调度的请求带全部 prompt token id、采样参数和块号，已经在跑的只带新增的部分；向上的 `ModelRunnerOutput` 主要是选出的 token id。权重、KV 和中间结果都不经过 EngineCore。KVCacheManager 管的块只是编号、引用计数和哈希，真正的 K、V 在显存里。
+原文：[/vllm-architecture-overview.html#2-控制面与数据面过界的是-id数量和参数](/vllm-architecture-overview.html#2-控制面与数据面过界的是-id数量和参数)。向下的 `SchedulerOutput`：第一次被调度的请求带全部 prompt token id、采样参数和 block id，已经在跑的只带新增的部分；向上的 `ModelRunnerOutput` 主要是选出的 token id。权重、KV 和中间结果都不经过 EngineCore。KVCacheManager 管的 block 只是编号、引用计数和哈希，真正的 K、V 在显存里。
 </aside>
 
 <!-- v -->
@@ -268,7 +268,7 @@ flowchart TB
 ![一个请求从进门到出门](/img/in-post/vllm-request-lifecycle-whole-path.svg){: style="max-height: 600px"}
 
 <aside class="notes" markdown="1">
-原文：[/vllm-architecture-overview.html#2-处理一个请求进门循环出门](/vllm-architecture-overview.html#2-处理一个请求进门循环出门)。第 1 圈算 2050 个 token，拿到 33 个 KV 块；后面每圈只算 1 个。EngineCore 把 token id 发出去就接着调度，不等文字处理。结束时归还 37 个块，写满的块仍可被后来的请求命中。
+原文：[/vllm-architecture-overview.html#2-处理一个请求进门循环出门](/vllm-architecture-overview.html#2-处理一个请求进门循环出门)。第 1 圈算 2050 个 token，拿到 33 个 KV block；后面每圈只算 1 个。EngineCore 把 token id 发出去就接着调度，不等文字处理。结束时归还 37 个 block，写满的 block 仍可被后来的请求命中。
 </aside>
 
 <!-- v -->
@@ -288,7 +288,7 @@ flowchart TB
 | 边界 | 过界前有什么 | 过界后只剩什么 |
 |---|---|---|
 | API Server → 引擎 | 原始 messages、工具定义、文本 | 一串 token id 加采样参数 |
-| 调度器 → Worker | 块对象、引用计数、块哈希、队列顺序 | 整数块号与「这一步算几个 token」 |
+| 调度器 → Worker | block 对象、引用计数、block hash、队列顺序 | 整数 block id 与「这一步算几个 token」 |
 
 **可见性边界就是进程边界：执行侧不知道前缀是否命中。**
 
@@ -303,7 +303,7 @@ flowchart TB
 ![R1 的 request_id 怎样变成 KV 张量里的第 6 格：EngineCore 里的 block 元数据、Worker 的 slot 表、这一步的批次](/img/in-post/gpu-execution-kernels-and-graphs-request-to-slot.svg){: style="max-height: 500px"}
 
 <aside class="notes" markdown="1">
-原文：[/gpu-execution-kernels-and-graphs.html#代入一个例子从-request_id-到显存里的一格](/gpu-execution-kernels-and-graphs.html#代入一个例子从-request_id-到显存里的一格)。R1 占块 3 和块 1，已经算过 6 个 token。位置 6 落在它的第 2 块（块 1），偏移 2：1 × 4 + 2 = 6。Worker 的 slot 在请求第一次被调度时领取，结束或被抢占时归还；这一步的批次每步现拼，用完就丢。
+原文：[/gpu-execution-kernels-and-graphs.html#代入一个例子从-request_id-到显存里的一格](/gpu-execution-kernels-and-graphs.html#代入一个例子从-request_id-到显存里的一格)。R1 占 block 3 和 block 1，已经算过 6 个 token。位置 6 落在它的第 2 个 block（block 1），偏移 2：1 × 4 + 2 = 6。Worker 的 slot 在请求第一次被调度时领取，结束或被抢占时归还；这一步的批次每步现拼，用完就丢。
 </aside>
 
 <!-- v -->
@@ -447,10 +447,10 @@ flowchart LR
 
 ![同一段对话的三次请求各能复用多少 KV](/img/in-post/messages-to-tokens-chat-template-kv-reuse.svg){: style="max-height: 440px"}
 
-**两个工具换个顺序，就只剩第 1 块能用**
+**两个工具换个顺序，就只剩第 1 个 block 能用**
 
 <aside class="notes" markdown="1">
-原文：[/messages-to-tokens-chat-template.html#六拼出来的-token-能不能复用-kv](/messages-to-tokens-chat-template.html#六拼出来的-token-能不能复用-kv)。v0.35.0 默认每块 64 个 token，只有写满的块能复用。模型上一轮生成的 token 也能复用，前提是模板重新拼出来时一个 token 都不差。Qwen3 的模板会去掉最后一个用户问题之前的思考内容，那里往后都不能用；Agent 连续调用工具时中间没有新问题，思考都留着，KV 能一直接着用。
+原文：[/messages-to-tokens-chat-template.html#六拼出来的-token-能不能复用-kv](/messages-to-tokens-chat-template.html#六拼出来的-token-能不能复用-kv)。v0.35.0 默认每个 block 64 个 token，只有写满的 block 能复用。模型上一轮生成的 token 也能复用，前提是模板重新拼出来时一个 token 都不差。Qwen3 的模板会去掉最后一个用户问题之前的思考内容，那里往后都不能用；Agent 连续调用工具时中间没有新问题，思考都留着，KV 能一直接着用。
 </aside>
 
 <!-- v -->
@@ -532,10 +532,10 @@ flowchart TB
 
 ### LIFO 抢占：Z 让出 block，恢复时只重算 14 个
 
-![LIFO 抢占与重新入队：W、X、Y、Z 四个请求的队列、空闲块和 Z 的计数](/img/in-post/scheduler-batch-and-fairness-preempt-steps.svg){: style="max-height: 460px"}
+![LIFO 抢占与重新入队：W、X、Y、Z 四个请求的队列、空闲 block 和 Z 的计数](/img/in-post/scheduler-batch-and-fairness-preempt-steps.svg){: style="max-height: 460px"}
 
 <aside class="notes" markdown="1">
-原文 /scheduler-batch-and-fairness.html 六.5，原文里这张图可以逐步播放。block = 16，空闲 5 块。step 1 Z Prefill 60 个 token 占 4 块；step 2 X 跨块，空闲为 0；step 3 Y 跨块分配失败，`running.pop()` 抢占的是队尾的 Z 而不是 Y；Z 的块倒序归还，未满尾块没有 hash、插到空闲队列头，马上被 Y 拿走，3 个满块留在队尾；Z 的 `num_computed_tokens` 清零、放到 waiting 队头；W 完成，空闲 4 块。step 4 Z 的 62 个 token 命中前 48 个（上限 num_tokens − 1 = 61，按块对齐），只重算 14 个，空闲又归零。
+原文 /scheduler-batch-and-fairness.html 六.5，原文里这张图可以逐步播放。block = 16，空闲 5 个 block。step 1 Z Prefill 60 个 token 占 4 个 block；step 2 X 跨 block，空闲为 0；step 3 Y 跨 block 分配失败，`running.pop()` 抢占的是队尾的 Z 而不是 Y；Z 的 block 倒序归还，未满尾 block 没有 hash、插到空闲队列头，马上被 Y 拿走，3 个满 block 留在队尾；Z 的 `num_computed_tokens` 清零、放到 waiting 队头；W 完成，空闲 4 个 block。step 4 Z 的 62 个 token 命中前 48 个（上限 num_tokens − 1 = 61，按 block 对齐），只重算 14 个，空闲又归零。
 </aside>
 
 ---
@@ -547,7 +547,7 @@ flowchart TB
 ![KV Cache 从 Prefill 写入、Decode 追加到完成或抢占归还的生命周期](/img/in-post/kv-cache-memory-core-kv-cache-lifecycle.svg){: style="max-height: 400px"}
 
 <aside class="notes" markdown="1">
-原文：[/kv-cache-memory-core.html](/kv-cache-memory-core.html)。固定大小的块按需分配；请求持 block table。示例中 2,000 token 前缀有 31 个写满的 block（1,984 个 token）可由后续请求复用，第二个请求只算 66 个 token。Prefix Cache 两条容易忽略的规则：命中最多到 `num_tokens − 1`（最后一个 token 要重算出 logits，按块对齐后是最后一整块，2048 token 完全一致也只命中 31 个 block）；命中的块若还在空闲队列（`ref_cnt == 0`），也算进本次分配的容量，容量不够时一块都不 touch。驱逐：LRU，同一请求链尾先走，没写满的块插队首最先被分走——驱逐发生在别人申请新块时顺手做，没有后台回收线程。顺带一个容易看错的指标：`vllm:kv_cache_usage_perc` 是「1 − 空闲队列长度 ÷ 总块数」，而空闲队列里有一大半块还装着有用的缓存，所以「用量 70%、空闲 30%」不等于「30% 是浪费」——接纳新请求取走的正是这些仍有缓存价值的块。命中率塌掉的五种负载：前缀开头不稳定、工作集比块池大（LRU 轮转下接近零命中）、高负载、抢占与前缀无感的多实例路由、整块粒度。
+原文：[/kv-cache-memory-core.html](/kv-cache-memory-core.html)。固定大小的 block 按需分配；请求持 block table。示例中 2,000 token 前缀有 31 个写满的 block（1,984 个 token）可由后续请求复用，第二个请求只算 66 个 token。Prefix Cache 两条容易忽略的规则：命中最多到 `num_tokens − 1`（最后一个 token 要重算出 logits，按 block 对齐后是最后一整个 block，2048 token 完全一致也只命中 31 个 block）；命中的 block 若还在空闲队列（`ref_cnt == 0`），也算进本次分配的容量，容量不够时一个 block 都不 touch。驱逐：LRU，同一请求链尾先走，没写满的 block 插队首最先被分走——驱逐发生在别人申请新 block 时顺手做，没有后台回收线程。顺带一个容易看错的指标：`vllm:kv_cache_usage_perc` 是「1 − 空闲队列长度 ÷ 总 block 数」，而空闲队列里有一大半 block 还装着有用的缓存，所以「用量 70%、空闲 30%」不等于「30% 是浪费」——接纳新请求取走的正是这些仍有缓存价值的 block。命中率塌掉的五种负载：前缀开头不稳定、工作集比 KV 池大（LRU 轮转下接近零命中）、高负载、抢占与前缀无感的多实例路由、复用以整个 block 为粒度。
 </aside>
 
 <!-- v -->
@@ -564,27 +564,27 @@ flowchart TB
 
 ### Prefix Cache 走一遍：五个请求共用一段 system prompt
 
-![五个请求走过 block_size 为 4 的块池：块表、哈希表与 free_block_queue 的逐时刻快照](/img/in-post/kv-cache-memory-core-prefix-walk-steps.svg){: style="max-height: 460px"}
+![五个请求走过 block_size 为 4 的 BlockPool：block table、哈希表与 free_block_queue 的逐时刻快照](/img/in-post/kv-cache-memory-core-prefix-walk-steps.svg){: style="max-height: 460px"}
 
 <aside class="notes" markdown="1">
-原文 /kv-cache-memory-core.html 四.3，原文里这张图可以逐步播放。block_size 4，可分配块 1–8，system prompt 2 个整块（h1、h2）。B 命中 h1 h2，touch 后块 1、2 的 ref_cnt 为 2；A 完成按 4 3 2 1 反序归还，没 hash 的块 4 插到 head、带 hash 的块 3 追加到 tail；C 命中 h1 h2 h3A，块 3 从链表里摘出，新块取块 4；D 要 4 块取走 6 7 8 5，取块 5 时删掉 h3B；E 只命中 2 块、还要 2 块而空闲为 0，`allocate_slots` 返回 None。
+原文 /kv-cache-memory-core.html 四.3，原文里这张图可以逐步播放。block_size 4，可分配 block 1–8，system prompt 2 个完整 block（h1、h2）。B 命中 h1 h2，touch 后 block 1、2 的 ref_cnt 为 2；A 完成按 4 3 2 1 反序归还，没 hash 的 block 4 插到 head、带 hash 的 block 3 追加到 tail；C 命中 h1 h2 h3A，block 3 从链表里摘出，新 block 取 block 4；D 要 4 个 block 取走 6 7 8 5，取 block 5 时删掉 h3B；E 只命中 2 个 block、还要 2 个 block 而空闲为 0，`allocate_slots` 返回 None。
 </aside>
 
 <!-- v -->
 
-### 混合 KV：滑窗组只留窗口里的块
+### 混合 KV：滑窗组只留窗口里的 block
 
-![同一个请求在全注意力组和滑窗组里的块表随时间的变化](/img/in-post/kv-cache-memory-core-hybrid-block-tables.svg){: style="max-height: 400px"}
+![同一个请求在全注意力组和滑窗组里的 block table 随时间的变化](/img/in-post/kv-cache-memory-core-hybrid-block-tables.svg){: style="max-height: 400px"}
 
 **Gemma-3-27B 一个 32K 请求：不区分窗口 15.5 GiB → 窗口感知约 3 GiB（5.2×）**
 
 <aside class="notes" markdown="1">
-原文：[/kv-cache-memory-core.html#五混合-kv一个模型里有几种注意力](/kv-cache-memory-core.html#五混合-kv一个模型里有几种注意力)。图里 block 为 64 个 token，用 256 token 的窗口示意（Gemma-3 是 1024）。Gemma-3-27B 62 层：10 层全注意力 + 52 层滑窗 → 7 个 KV cache group（1 + 6，每个滑窗组 9 或 8 层，最多 15.38% 填充），叠在同一段显存的 10 段上；页大小统一后所有组共用一个 `BlockPool`。滑窗组把窗口外的块换成 `null_block` 归还；默认只在 prompt 末尾和公共前缀末尾留下可命中的一个窗口，所以几个请求共用一段前缀时，第三个请求才开始命中。稳态下全注意力组 513 个 block，每个滑窗组 17 个。15 GiB 的池：不区分窗口一个 32K 请求都放不下（0.97），窗口感知放 5 个。代价：分组填充、decode context parallel 不支持滑窗组、KV connector 要支持 HMA，否则自动关掉混合管理器。
+原文：[/kv-cache-memory-core.html#五混合-kv一个模型里有几种注意力](/kv-cache-memory-core.html#五混合-kv一个模型里有几种注意力)。图里 block 为 64 个 token，用 256 token 的窗口示意（Gemma-3 是 1024）。Gemma-3-27B 62 层：10 层全注意力 + 52 层滑窗 → 7 个 KV cache group（1 + 6，每个滑窗组 9 或 8 层，最多 15.38% 填充），叠在同一段显存的 10 段上；页大小统一后所有组共用一个 `BlockPool`。滑窗组把窗口外的 block 换成 `null_block` 归还；默认只在 prompt 末尾和公共前缀末尾留下可命中的一个窗口，所以几个请求共用一段前缀时，第三个请求才开始命中。稳态下全注意力组 513 个 block，每个滑窗组 17 个。15 GiB 的池：不区分窗口一个 32K 请求都放不下（0.97），窗口感知放 5 个。代价：分组填充、decode context parallel 不支持滑窗组、KV connector 要支持 HMA，否则自动关掉混合管理器。
 </aside>
 
 <!-- v -->
 
-### KV 量化：FP8 让同一块池装两倍
+### KV 量化：FP8 让同一个 KV 池装两倍
 
 | 场景（每卡约 50 GiB KV 池） | BF16 | FP8（E4M3） |
 |---|---:|---:|
@@ -719,7 +719,7 @@ flowchart TB
 **每个请求只有一份固定大小的状态；prefill 2050 token 串行 33 步**
 
 <aside class="notes" markdown="1">
-原文：[/gpu-execution-kernels-and-graphs.html#2-线性注意力层没有-nn-矩阵换成一条状态链](/gpu-execution-kernels-and-graphs.html#2-线性注意力层没有-nn-矩阵换成一条状态链)。Qwen3-Next 的 48 层里有 36 层是 Gated DeltaNet，一层的状态是 32 × 128 × 128，BF16 下 1 MiB，和上下文长度无关。decode 每步更新一次，prefill 每 64 个 token 一块。整图只覆盖纯 decode。猜错的 token 加进状态就减不掉，所以开投机解码时每个请求留 K + 1 份状态，见 [/gpu-execution-speculative-decoding.html#六kv-cachelookahead-与回退](/gpu-execution-speculative-decoding.html#六kv-cachelookahead-与回退)。
+原文：[/gpu-execution-kernels-and-graphs.html#2-线性注意力层没有-nn-矩阵换成一条状态链](/gpu-execution-kernels-and-graphs.html#2-线性注意力层没有-nn-矩阵换成一条状态链)。Qwen3-Next 的 48 层里有 36 层是 Gated DeltaNet，一层的状态是 32 × 128 × 128，BF16 下 1 MiB，和上下文长度无关。decode 每步更新一次，prefill 每 64 个 token 一个 block。整图只覆盖纯 decode。猜错的 token 加进状态就减不掉，所以开投机解码时每个请求留 K + 1 份状态，见 [/gpu-execution-speculative-decoding.html#六kv-cachelookahead-与回退](/gpu-execution-speculative-decoding.html#六kv-cachelookahead-与回退)。
 </aside>
 
 <!-- v -->
@@ -1148,10 +1148,10 @@ flowchart TB
 
 ### 一次交接的时间线：可寻址不等于可读，算完不等于可回收
 
-![PD 分离一次 NIXL pull 交接：P 源块、KV 传输与 D 目标块和请求状态的逐时刻变化](/img/in-post/prefill-decode-disaggregation-handoff-steps.svg){: style="max-height: 460px"}
+![PD 分离一次 NIXL pull 交接：P 源 block、KV 传输与 D 目标 block 和请求状态的逐时刻变化](/img/in-post/prefill-decode-disaggregation-handoff-steps.svg){: style="max-height: 460px"}
 
 <aside class="notes" markdown="1">
-原文 /prefill-decode-disaggregation.html 四.1，原文里这张图可以逐步播放。prompt 40 token、block_size 16，3 块：P 的源块 17 18 19 从 t1 保留到 t6；D 在 t2 分到 5 6 7、请求进入 `WAITING_FOR_REMOTE_KVS`，READ 完成（t4）才可读；`_update_waiting_for_remote_kv` 把 `num_computed_tokens` 从 40 退到 39，状态改回 `WAITING`（抢占过的改回 `PREEMPTED`），t5 重算第 40 个 token 得到首 token。t2～t6 同一份 KV 同时占两侧显存。D 迟迟不来，P 靠租约回收（默认 30 秒，D 每 5 秒发心跳续期）；租约快到期时，D 放弃读取，按加载失败处理。
+原文 /prefill-decode-disaggregation.html 四.1，原文里这张图可以逐步播放。prompt 40 token、block_size 16，3 个 block：P 的源 block 17 18 19 从 t1 保留到 t6；D 在 t2 分到 5 6 7、请求进入 `WAITING_FOR_REMOTE_KVS`，READ 完成（t4）才可读；`_update_waiting_for_remote_kv` 把 `num_computed_tokens` 从 40 退到 39，状态改回 `WAITING`（抢占过的改回 `PREEMPTED`），t5 重算第 40 个 token 得到首 token。t2～t6 同一份 KV 同时占两侧显存。D 迟迟不来，P 靠租约回收（默认 30 秒，D 每 5 秒发心跳续期）；租约快到期时，D 放弃读取，按加载失败处理。
 </aside>
 
 <!-- v -->
@@ -1215,42 +1215,42 @@ flowchart TB
 
 <!-- v -->
 
-### CPU 这一层：查找表给行号，一行放一块
+### CPU 这一层：查找表给行号，一行放一个 block
 
-![CPU 这一层的内存：查找表给出行号，共享内存一行一块，两个 Worker 各搬自己那一片](/img/in-post/tiered-and-shared-kv-cache-cpu-tier-memory.svg){: style="max-height: 460px"}
+![CPU 这一层的内存：查找表给出行号，共享内存一行一个 block，两个 Worker 各搬自己那一片](/img/in-post/tiered-and-shared-kv-cache-cpu-tier-memory.svg){: style="max-height: 460px"}
 
 <aside class="notes" markdown="1">
-原文：[/tiered-and-shared-kv-cache.html#25-cpu-这一层在内存里长什么样](/tiered-and-shared-kv-cache.html#25-cpu-这一层在内存里长什么样)。查找表在 EngineCore 里，块哈希 → `ChunkStatus`；共享内存放在 `/dev/shm`，EngineCore 和 Worker 映射同一块，行内按 Worker 分片。正在搬的块 `ref_cnt` 大于 0，不能淘汰。CPU 的容量要比各卡显存里的 KV 池加起来大才有用。
+原文：[/tiered-and-shared-kv-cache.html#25-cpu-这一层在内存里长什么样](/tiered-and-shared-kv-cache.html#25-cpu-这一层在内存里长什么样)。查找表在 EngineCore 里，block hash → `ChunkStatus`；共享内存放在 `/dev/shm`，EngineCore 和 Worker 映射同一块，行内按 Worker 分片。正在搬的 block `ref_cnt` 大于 0，不能淘汰。CPU 的容量要比各卡显存里的 KV 池加起来大才有用。
 </aside>
 
 <!-- v -->
 
-### 查找：从左往右，第一块哪里都没有就停
+### 查找：从左往右，第一个 block 哪里都没有就停
 
-![一次前缀查找：8 块分别落在 GPU 显存、CPU 内存、磁盘和未命中](/img/in-post/tiered-and-shared-kv-cache-lookup-walk.svg){: style="max-height: 440px"}
+![一次前缀查找：8 个 block 分别落在 GPU 显存、CPU 内存、磁盘和未命中](/img/in-post/tiered-and-shared-kv-cache-lookup-walk.svg){: style="max-height: 440px"}
 
 <aside class="notes" markdown="1">
-原文：[/tiered-and-shared-kv-cache.html#3-找从左往右一块一块查](/tiered-and-shared-kv-cache.html#3-找从左往右一块一块查)。块写满就异步拷到 CPU，默认只存 prompt 的块。b5 只在磁盘上，要先搬到 CPU，这期间查找返回 `None`，请求留在等待队列；从 CPU 往显存搬时请求处于 `WAITING_FOR_REMOTE_KVS`，GPU 照常算别的请求。
+原文：[/tiered-and-shared-kv-cache.html#3-找从左往右逐个-block-查](/tiered-and-shared-kv-cache.html#3-找从左往右逐个-block-查)。block 写满就异步拷到 CPU，默认只存 prompt 的 block。b5 只在磁盘上，要先搬到 CPU，这期间查找返回 `None`，请求留在等待队列；从 CPU 往显存搬时请求处于 `WAITING_FOR_REMOTE_KVS`，GPU 照常算别的请求。
 </aside>
 
 <!-- v -->
 
 ### 同一个请求查了三次
 
-![同一个请求的三次查找：每次各块的结果，以及两次之间后台在做什么](/img/in-post/tiered-and-shared-kv-cache-three-lookups.svg){: style="max-height: 460px"}
+![同一个请求的三次查找：每次每个 block 的结果，以及两次之间后台在做什么](/img/in-post/tiered-and-shared-kv-cache-three-lookups.svg){: style="max-height: 460px"}
 
 <aside class="notes" markdown="1">
-原文：[/tiered-and-shared-kv-cache.html#42-例子8-块前缀查了三次](/tiered-and-shared-kv-cache.html#42-例子8-块前缀查了三次)。第 1 次：b5 到 b7 要去磁盘查，还没有答案，返回 `None`；第 2 次：查到 b5 有文件，开始往 CPU 搬，b6 没有，b5 没搬完仍返回 `None`；第 3 次：b2 到 b5 都在 CPU，返回 4 块，请求进入 `WAITING_FOR_REMOTE_KVS`。
+原文：[/tiered-and-shared-kv-cache.html#42-例子8-个-block-的前缀查了三次](/tiered-and-shared-kv-cache.html#42-例子8-个-block-的前缀查了三次)。第 1 次：b5 到 b7 要去磁盘查，还没有答案，返回 `None`；第 2 次：查到 b5 有文件，开始往 CPU 搬，b6 没有，b5 没搬完仍返回 `None`；第 3 次：b2 到 b5 都在 CPU，返回 4 个 block，请求进入 `WAITING_FOR_REMOTE_KVS`。
 </aside>
 
 <!-- v -->
 
 ### 多个实例共用一份 KV
 
-- 键是内容哈希；模型、块大小、并行方式也一致，才读得到同一份
+- 键是内容哈希；模型、block size、并行方式也一致，才读得到同一份
 - 三种共享：共享文件系统 `fs`、对象存储 `obj`、点对点 `p2p`
 - 路由把**排队 + 取回 + 剩余计算**加起来，选合计最小的实例
-- KV 事件 `BlockStored` / `BlockRemoved` 告诉路由每块在哪
+- KV 事件 `BlockStored` / `BlockRemoved` 告诉路由每个 block 在哪
 
 <aside class="notes" markdown="1">
 原文：[/tiered-and-shared-kv-cache.html#五多个实例共享一份-kv](/tiered-and-shared-kv-cache.html#五多个实例共享一份-kv)。并行度不同也想共享，两边都要开 `canonical_layout`。
@@ -1314,12 +1314,12 @@ flowchart TB
 
 <!-- v -->
 
-### prefix cache 隔离：adapter 与图片都要进块哈希
+### prefix cache 隔离：adapter 与图片都要进 block hash
 
-![五个请求的 prefix cache 命中情况：不加键会错误命中，加键后只复用相同的块](/img/in-post/request-shapes-multi-lora-and-multimodal-prefix-isolation.svg){: style="max-height: 440px"}
+![五个请求的 prefix cache 命中情况：不加键会错误命中，加键后只复用相同的 block](/img/in-post/request-shapes-multi-lora-and-multimodal-prefix-isolation.svg){: style="max-height: 440px"}
 
 <aside class="notes" markdown="1">
-原文：[/request-shapes-multi-lora-and-multimodal.html#四prefix-cache-隔离块哈希要多加什么键](/request-shapes-multi-lora-and-multimodal.html#四prefix-cache-隔离块哈希要多加什么键)。adapter 的名字与路径加在每一块上，图片哈希与偏移加在与图重叠的块上。漏掉键不报错，只会算出错的结果。键里没有权重内容，所以更新 adapter 要换一个新路径。
+原文：[/request-shapes-multi-lora-and-multimodal.html#四prefix-cache-隔离block-hash-要多加什么键](/request-shapes-multi-lora-and-multimodal.html#四prefix-cache-隔离block-hash-要多加什么键)。adapter 的名字与路径加在每个 block 上，图片哈希与偏移加在与图重叠的 block 上。漏掉键不报错，只会算出错的结果。键里没有权重内容，所以更新 adapter 要换一个新路径。
 </aside>
 
 ---
@@ -1348,7 +1348,7 @@ flowchart TB
 | PD 分离 | 参数随请求交接 | P、D 各编译一次，都落在 TTFT 上 |
 
 <aside class="notes" markdown="1">
-原文：[/output-shapes-sampling-and-structured-output.html#4-各模块要做什么](/output-shapes-sampling-and-structured-output.html#4-各模块要做什么)。KV Cache 一行是空的，这本身就是结论：输出的变化不影响状态怎么存，不同参数、不同 grammar 产生的都是普通 token，KV 与 prefix cache 不需要多一个键（对比《请求形态的扩展》：LoRA 和多模态都要往块哈希里加 `extra_keys`）。代价：采样参数几乎为零，值得算的是 penalties 的计数表（每槽位 501 KiB，1024 个槽位 501 MiB，没人用也占）；结构化输出几乎全在 CPU 与 TTFT——编译、每步填 bitmask、FSM 推进，GPU 只有一个掩码 kernel。batch=64 全开 JSON：每步 H2D 64 × 16 KB = 1 MB。
+原文：[/output-shapes-sampling-and-structured-output.html#4-各模块要做什么](/output-shapes-sampling-and-structured-output.html#4-各模块要做什么)。KV Cache 一行是空的，这本身就是结论：输出的变化不影响状态怎么存，不同参数、不同 grammar 产生的都是普通 token，KV 与 prefix cache 不需要多一个键（对比《请求形态的扩展》：LoRA 和多模态都要往 block hash 里加 `extra_keys`）。代价：采样参数几乎为零，值得算的是 penalties 的计数表（每槽位 501 KiB，1024 个槽位 501 MiB，没人用也占）；结构化输出几乎全在 CPU 与 TTFT——编译、每步填 bitmask、FSM 推进，GPU 只有一个掩码 kernel。batch=64 全开 JSON：每步 H2D 64 × 16 KB = 1 MB。
 </aside>
 
 <!-- v -->
@@ -1630,15 +1630,15 @@ flowchart LR
 
 | 维度 | vLLM v0.35.0 | SGLang v1.0.1 |
 |---|---|---|
-| 出发点 | PagedAttention：显存碎片 → 块 | RadixAttention：前缀复用 → 树 |
+| 出发点 | PagedAttention：显存碎片 → block | RadixAttention：前缀复用 → 树 |
 | 调度 | 一个调度器，token 预算，无阶段 | 每 rank 一份调度器，prefill 优先 |
-| KV | 块哈希表（默认 64 token 一块）、`block_table` | 基数树（按 token）、`req_to_token` |
+| KV | block hash 表（默认 64 token 一个 block）、`block_table` | 基数树（按 token）、`req_to_token` |
 | 进程 | SchedulerOutput 跨进程到 WorkerProc | Scheduler 与 ModelRunner 同进程 |
 
-**一句话：vLLM 是“一个调度器 + 块”，SGLang 是“N 个相同调度器 + 树”。**
+**一句话：vLLM 是“一个调度器 + block”，SGLang 是“N 个相同调度器 + 树”。**
 
 <aside class="notes" markdown="1">
-原文：[/vllm-vs-sglang.html](/vllm-vs-sglang.html)。两边功能面已重叠；结构差异来自状态归属与最初要解决的问题，而非单一 benchmark 排名。差异分三类：出发点（块 vs 树、一份 vs N 份调度器）和定位（网关在不在仓库里）留了下来，时间差（模型清单、投机解码与异步调度能否同用、jump-forward）几个月里就消失了。版本以正文标注的 vLLM v0.35.0 与 SGLang v1.0.1 为准。
+原文：[/vllm-vs-sglang.html](/vllm-vs-sglang.html)。两边功能面已重叠；结构差异来自状态归属与最初要解决的问题，而非单一 benchmark 排名。差异分三类：出发点（block vs 树、一份 vs N 份调度器）和定位（网关在不在仓库里）留了下来，时间差（模型清单、投机解码与异步调度能否同用、jump-forward）几个月里就消失了。版本以正文标注的 vLLM v0.35.0 与 SGLang v1.0.1 为准。
 </aside>
 
 <!-- v -->
@@ -1658,7 +1658,7 @@ flowchart LR
 ![12 个请求占满 KV 池：vLLM 弹出最晚来的 r12，SGLang 撤回输入最长、生成最少的 r11，并把 ratio 重新估计成 0.60](/img/in-post/vllm-vs-sglang-preempt-vs-retract.svg){: style="max-height: 500px"}
 
 <aside class="notes" markdown="1">
-原文：[/vllm-vs-sglang.html#3-抢占-vs-撤回](/vllm-vs-sglang.html#3-抢占-vs-撤回)。vLLM 分不到块时从 `running` 尾部弹一个再试；SGLang 组 batch 前先检查整批，按「输出短、输入长的先退」排序，退到够用为止，并重新估计 `new_token_ratio`，下一次少收几个。
+原文：[/vllm-vs-sglang.html#3-抢占-vs-撤回](/vllm-vs-sglang.html#3-抢占-vs-撤回)。vLLM 分不到 block 时从 `running` 尾部弹一个再试；SGLang 组 batch 前先检查整批，按「输出短、输入长的先退」排序，退到够用为止，并重新估计 `new_token_ratio`，下一次少收几个。
 </aside>
 
 <!-- v -->
@@ -1740,7 +1740,7 @@ vLLM 引擎相当于单机内核；集群层由 vLLM 组织另开的项目（vLL
 | **整个请求** | 请求对象与它在执行侧的镜像、输出解析器的流式状态 |
 | **一步** | 调度结果、token 预算、结构化输出的掩码 |
 
-**两个例外：KV 块按请求分配、住在实例级的池子里；PD 分离的源块由对端决定何时释放。**
+**两个例外：KV block 按请求分配、住在实例级的池子里；PD 分离的源 block 由对端决定何时释放。**
 
 <aside class="notes" markdown="1">
 系列总结第三章第 2 节的全系列对象总表：[/deep-dive-into-vllm-series-recap-and-self-test.html#2-全系列的对象总表谁创建活在哪一侧活多久谁能看见](/deep-dive-into-vllm-series-recap-and-self-test.html#2-全系列的对象总表谁创建活在哪一侧活多久谁能看见)，共 15 行，每行写明谁创建、活在哪一侧、活多久、谁能看见。另外两条结论：显存里长期住着权重、KV 池、CUDA Graph、adapter 槽位，再给中间激活留空间，它们互相挤占，KV 池拿到的是剩下的；分页、复用、淘汰、抢占不搬动显存里的 KV 张量，真正搬数据的是 PD 分离的跨实例传输，和 KV 分层里显存与 CPU 之间的拷贝。
@@ -1752,7 +1752,7 @@ vLLM 引擎相当于单机内核；集群层由 vLLM 组织另开的项目（vLL
 
 - “最大 batch 就是目标”——目标是在 SLO 下的 Goodput。
 - “TTFT 等于 Prefill 时间”——TTFT 包含排队。
-- “Prefix Cache 按 token 复用”——复用单位是完整块。
+- “Prefix Cache 按 token 复用”——复用单位是完整 block。
 - “CUDA Graph 把 forward 融成超级 kernel”——它重放 kernel 序列，主要减少 launch 开销。
 - “投机解码总能加速”——batch 与 draft 负载可能抵消验证收益。
 - “图片贵在 encoder”——持续驻留的图片 KV 更大。

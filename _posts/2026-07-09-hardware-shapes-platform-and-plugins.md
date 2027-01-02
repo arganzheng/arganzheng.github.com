@@ -4,7 +4,7 @@ series: deep-dive-into-vllm
 title: 大模型推理系统揭秘（15）：硬件形态的扩展：Platform 与硬件插件
 tags: [AI, AI-Infra, Inference]
 catalog: true
-updated: 2026-12-29
+updated: 2027-01-02
 date: 2026-07-09
 ---
 
@@ -97,7 +97,7 @@ sequenceDiagram
     participant Attn as Attention Backend<br/>（FlashAttentionBackend 或 AscendAttentionBackend）
     participant Device as GPU / NPU
 
-    Core->>Core: schedule()：排队、分配 KV 块
+    Core->>Core: schedule()：排队、分配 KV block
     Core->>Worker: SchedulerOutput（请求 id、token 数、block_ids，没有任何设备信息）
     Note over Worker,Device: ① 设备、显存、stream 由 Worker 管
     Worker->>Worker: 由 block_ids 算出 slot_mapping、attention metadata
@@ -107,12 +107,12 @@ sequenceDiagram
     Worker->>Device: TP 下每层的 all-reduce（③ 平台的通信库）
     Device-->>Worker: logits，采样得到 token
     Worker-->>Core: ModelRunnerOutput（token id）
-    Core->>Core: update_from_output()：更新请求状态、释放块
+    Core->>Core: update_from_output()：更新请求状态、释放 block
 ```
 
 图里的模块按「碰不碰芯片」分成两组：
 
-- **不关心设备**：API Server、Engine、Scheduler、KV Cache Manager。它们只处理请求、token 数和块号。
+- **不关心设备**：API Server、Engine、Scheduler、KV Cache Manager。它们只处理请求、token 数和 block id。
 - **和设备打交道**：Worker 负责设备生命周期，Attention Backend 负责关键的 attention 实现。
 
 图里没有画 Platform，因为它不在请求的数据路径上。它在启动时决定上面每个框用哪个类，也负责能力查询和扩展加载。
@@ -1048,13 +1048,13 @@ Table: AscendAttentionBackend 怎样接上分页 KV Cache
 
 #### 4.1 同一份 block_ids 落到两种设备
 
-vLLM 的 KV Cache 管理器保持平台无关，它只管逻辑块：块 0、块 1、块 2……这些块落到 NPU 内存的哪里，由平台和 Worker 完成。还是上一节的 r1，看它 prefill 时的 7 个 token 在两种设备上各落到哪：
+vLLM 的 KV Cache 管理器保持平台无关，它只管逻辑 block：block 0、block 1、block 2……这些 block 落到 NPU 内存的哪里，由平台和 Worker 完成。还是上一节的 r1，看它 prefill 时的 7 个 token 在两种设备上各落到哪：
 
-![同一份 block_ids 落到两种设备的 KV 池：调度器只给出块号 5 和 2；Worker 算出槽位 20 到 23、8 到 10；GPU 与 NPU 上的位置相同，张量所在设备、索引的整数类型和读写它的 kernel 不同](/img/in-post/hardware-shapes-platform-blocks.svg)
+![同一份 block_ids 落到两种设备的 KV 池：调度器只给出 block id 5 和 2；Worker 算出槽位 20 到 23、8 到 10；GPU 与 NPU 上的位置相同，张量所在设备、索引的整数类型和读写它的 kernel 不同](/img/in-post/hardware-shapes-platform-blocks.svg)
 
 **说明**：
 
-- **调度器一侧**：r1 的 7 个 token 占块 5 和块 2，调度器只知道这两个编号，换芯片时这一层一行也不改。
+- **调度器一侧**：r1 的 7 个 token 占 block 5 和 block 2，调度器只知道这两个编号，换芯片时这一层一行也不改。
 - **Worker 一侧**：槽位的算法和上一节相同，前 4 个 token 落在 20 到 23，后 3 个落在 8 到 10。两种设备上没有区别。
 - **不同的只有三处**：KV 张量分配在哪个设备上；槽位索引的整数类型，vLLM 用 int64，昇腾的算子要 int32；读写它的是哪个 kernel。AscendAttentionBackend 的 KV 形状 `(2, num_blocks, block_size, num_kv_heads, head_size)` 和 FlashAttention 一样。
 
@@ -1062,10 +1062,10 @@ vLLM 的 KV Cache 管理器保持平台无关，它只管逻辑块：块 0、块
 
 | 要处理的 | 昇腾的做法 |
 |---|---|
-| 块大小 | 不指定时设成 128，vLLM 在 CUDA 上默认 64 |
+| block size | 不指定时设成 128，vLLM 在 CUDA 上默认 64 |
 | 槽位索引的类型 | 用 `AscendBlockTables` 替换 `BlockTables`，得到上图的 int32 槽位 |
 | KV Cache 的分组 | `AscendKVCacheConfigBuilder` 继承默认的分组逻辑，给 DSpark 等草稿模型的 KV 单独分组 |
-| 整块释放和恢复 | sleep mode 要用。`CaMemAllocator` 继承 vLLM 的 `CuMemAllocator`，底层换成 CANN 的接口 |
+| 整个 block 释放和恢复 | sleep mode 要用。`CaMemAllocator` 继承 vLLM 的 `CuMemAllocator`，底层换成 CANN 的接口 |
 
 Table: 昇腾在 KV Cache 与内存上的改动
 
@@ -1426,7 +1426,7 @@ Table: 换一块芯片，各层变什么
 
    <details markdown="1"><summary>答案</summary>
 
-   `block_ids[6 // 4] × 4 + 6 % 4 = 2 × 4 + 2 = 10`。换到昇腾上，块号和槽位都不变；变的是 KV 张量所在的设备、槽位索引的整数类型（int32，vLLM 默认 int64，靠补丁替换 `BlockTables`）、读写它的 attention kernel。实际部署中昇腾不指定块大小时用 128。
+   `block_ids[6 // 4] × 4 + 6 % 4 = 2 × 4 + 2 = 10`。换到昇腾上，block id 和槽位都不变；变的是 KV 张量所在的设备、槽位索引的整数类型（int32，vLLM 默认 int64，靠补丁替换 `BlockTables`）、读写它的 attention kernel。实际部署中昇腾不指定 block size 时用 128。
 
    </details>
 

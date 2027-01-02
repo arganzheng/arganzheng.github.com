@@ -5,7 +5,7 @@ title: 大模型推理系统揭秘（03）：vLLM 设计理念与整体架构
 subtitle: "vLLM: Design Principles and Overall Architecture"
 tags: [AI, AI-Infra, Inference]
 catalog: true
-updated: 2026-12-28
+updated: 2027-01-02
 date: 2026-06-27
 ---
 
@@ -158,7 +158,7 @@ Table: vLLM 和每个外部系统的边界
 
 大模型推理最贵的是 GPU。vLLM 要让一组 GPU 又快又稳地服务尽量多的请求，并且一直用得上新的模型和硬件，要守住三个目标：
 
-1. **不浪费显存**。每个请求都要在显存里存一份 KV Cache，权重和激活的预留之外，剩下的显存都切成块放它。碎片和多余的预留越少，同时能服务的请求越多。
+1. **不浪费显存**。每个请求都要在显存里存一份 KV Cache，权重和激活的预留之外，剩下的显存都切成 block 放它。碎片和多余的预留越少，同时能服务的请求越多。
 2. **不浪费 GPU 时间**。一步里有几十上百个请求一起算，GPU 空等 1 ms，它们全都多等 1 ms。所以 CPU 那边的调度、准备输入和处理输出，不能让 GPU 停下来等。
 3. **跟得上变化**。模型、硬件和优化方法一直在换，不能每加一样就重写一遍。vLLM 自己吃过这个亏：V0 的功能各自开发，越来越难放到一起用。V1 因此重写了调度、KV 管理、Worker、采样和 API Server，定下的目标是代码简单、模块化，CPU 开销接近零，关键优化合进同一套架构，并且默认打开，见 [V1 的发布文章](https://vllm.ai/blog/2025-01-27-v1-alpha-release)。
 
@@ -1648,7 +1648,7 @@ Table: 四问与承担的模块
 |---|---|---|---|
 | **在线服务，兼容 OpenAI API**：换掉地址就能接入 | API Server、Renderer、InputProcessor | messages 怎样变成 token | [《从 messages 到 token》](/messages-to-tokens-chat-template.html) |
 | **Continuous Batching**：请求随时进出，GPU 不空等 | **Scheduler** | 这一步给谁算，显存不够时让谁退出 | [《Scheduler》](/scheduler-batch-and-fairness.html) |
-| **PagedAttention、Prefix Cache**：显存不留碎片，相同的开头只算一次 | **KVCacheManager** | KV 怎样分块、共用、回收 | [《KV Cache》](/kv-cache-memory-core.html) |
+| **PagedAttention、Prefix Cache**：显存不留碎片，相同的开头只算一次 | **KVCacheManager** | KV 怎样分 block、共用、回收 | [《KV Cache》](/kv-cache-memory-core.html) |
 | **高效 kernel、CUDA Graph、Quantization、Speculative Decoding**：每一步算得更快，或少跑几步 | **ModelRunner**、Attention Backend、Speculator | id 怎样变成张量，怎样算得更快 | [《GPU 执行（上）》](/gpu-execution-kernels-and-graphs.html) |
 | **Streaming、Reasoning、Tool Calling**：边生成边返回，切出思考过程和工具调用 | OutputProcessor、Parser | token 怎样变回文本，tool call 怎样切出来 | [《从 token 到响应》](/tokens-to-response-output-parsing.html) |
 | **TP、PP、DP、EP**：一张卡放不下，或者算不过来 | **Executor、Worker** | 模型怎样切到多张卡上 | [《Multi-GPU》](/multi-gpu-scaling-strategies.html) |

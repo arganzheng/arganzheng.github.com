@@ -30,7 +30,7 @@ date: 2026-07-06
 
 - **multi-LoRA**：一个 kernel 处理全部 adapter，adapter 权重放在启动时分配好的 GPU 槽位里。代价是固定占住的显存和更多的 kernel launch，不是 FLOPs。
 - **多模态**：encoder（ViT 等）单独跑，输出盖进预留的占位位置。代价主要是图片占位 token 的 KV，一直占到请求结束。
-- **两者都要隔离 prefix cache**：块哈希里多加一个键，否则会复用别人的 KV。
+- **两者都要隔离 prefix cache**：block hash 里多加一个键，否则会复用别人的 KV。
 
 请求变成 token id 之前，还要在 API Server 里过一遍 chat template，见[《从 messages 到 token》](/messages-to-tokens-chat-template.html)。
 
@@ -61,7 +61,7 @@ flowchart TB
         direction TB
         C2["<b>multi-LoRA（第二章）</b><br/>• 假设 ① 不再成立：每行 token 乘自己 adapter 的权重<br/>• 同 batch 异构 adapter 的 kernel<br/>• 槽位与 LRU、动态加载、槽位显存<br/>• 对调度与 CUDA graph 的影响"]
         C3["<b>多模态（第三章）</b><br/>• 假设 ② 不再成立：图片位置的 embedding 来自 encoder<br/>• processor 把图片变成像素，并按内容缓存<br/>• 占位符与 embedding 合并<br/>• encoder 的独立执行、预算与缓存<br/>• 一张图的显存、视频与音频"]
-        C4["<b>prefix cache 隔离（第四章）</b><br/>• 假设 ③ 不再成立：adapter 或图片不同，KV 就不同<br/>• adapter 与图片各往块哈希里加什么键<br/>• 什么时候仍能复用、更新 adapter 权重"]
+        C4["<b>prefix cache 隔离（第四章）</b><br/>• 假设 ③ 不再成立：adapter 或图片不同，KV 就不同<br/>• adapter 与图片各往 block hash 里加什么键<br/>• 什么时候仍能复用、更新 adapter 权重"]
         C2 -- "除了权重，<br/>embedding 也因请求而异" --> C3
         C3 -- "两者都会影响 KV" --> C4
     end
@@ -87,7 +87,7 @@ flowchart TB
 - **三个隐含假设**（第一章）：请求自己带 adapter、带图片之后，三个假设逐个不成立，下面三章一章处理一个。
 - **multi-LoRA**（[第二章](#二multi-lora同一个-batch每一行乘不同的权重)）：假设 ① 不成立，batch 内每行 token 还要乘它自己 adapter 的 `B·A`。代价是启动时就占住的显存，和每步多出来的 kernel。
 - **多模态**（[第三章](#三多模态图片位置的-embedding-来自-encoder)）：假设 ② 不成立，一部分位置的 embedding 来自 encoder，encoder 有自己的预算和缓存。图片贵在它占的 KV。
-- **prefix cache 隔离**（[第四章](#四prefix-cache-隔离块哈希要多加什么键)）：假设 ③ 不成立，块哈希要加 adapter 的键和图片的键。这一处是正确性问题：漏掉了不会报错，只会算出错的结果。
+- **prefix cache 隔离**（[第四章](#四prefix-cache-隔离block-hash-要多加什么键)）：假设 ③ 不成立，block hash 要加 adapter 的键和图片的键。这一处是正确性问题：漏掉了不会报错，只会算出错的结果。
 - **LoRA 与多模态同时使用**（[第五章](#五lora-与多模态同时使用)）：一个请求同时带 adapter 和图片时怎样走完全程，两者的开销怎样对照。
 - **放到 PD 分离与其他硬件上**（[第六章](#六放到-pd-分离与其他硬件上)）：只用其中一种扩展时也要看。两侧各要准备什么，换硬件要重新实现什么。
 
@@ -101,7 +101,7 @@ flowchart TB
 flowchart TB
     IN["<b>请求带进来什么</b><br/>• messages、工具定义、模板开关<br/>• 一个 adapter 名<br/>• 几张图片或一段视频"] --> REND["<b>先压成一串 token id（《从 messages 到 token》）</b><br/>• chat template 把对话与工具定义渲染成 prompt<br/>• 图片位置先放普通占位 token<br/>• 这一步不破坏任何假设"]
     HASH --> SCH["<b>调度：多了两种预算（第二章第 6 节、第三章第 3 节）</b><br/>• 运行中的请求用到的 adapter 个数有上限，超了的请求推迟<br/>• encoder 另有一份计算预算和一块缓存<br/>• 一张图由 encoder 一次编完<br/>• decoder 的 prefill 分块可以切在图中间"]
-    REND --> HASH["<b>改动一：块哈希多加一个键（第四章）</b><br/>• 加 adapter 名与路径；加（图片哈希，块内偏移）<br/>• 否则同一串 token 在不同 adapter、不同图片下会错误复用 KV"]
+    REND --> HASH["<b>改动一：block hash 多加一个键（第四章）</b><br/>• 加 adapter 名与路径；加（图片哈希，block 内偏移）<br/>• 否则同一串 token 在不同 adapter、不同图片下会错误复用 KV"]
     SCH --> EMB["<b>改动二：embedding 之后盖一层（第三章第 2 节）</b><br/>• 占位 token 查表得到「形状对、值错」的向量<br/>• 再按一张布尔掩码把 encoder 的输出散射进去"]
     EMB --> LIN["<b>改动三：线性层旁边加一项（第二章第 2 节）</b><br/>• token 不按 adapter 物理重排，只按分好组的行号数组去取<br/>• 每个 LoRA 层多两次 kernel"]
     LIN --> KV["<b>写进 KV，之后与普通请求无区别</b><br/>• 两种扩展的代价形态相反：一个花显存，一个花 KV<br/>• 对照见第五章第 4 节"]
@@ -118,7 +118,7 @@ flowchart TB
 | 位置 | 多做什么 | 为什么这样做 | 哪里讲 |
 |---|---|---|---|
 | 调度 | adapter 个数和 encoder 计算量各有一个上限 | 槽位和 encoder 预算都有限，token 预算够也可能调不进来 | [第二章第 6 节](#6-调度运行中的-adapter-个数不能超过-max_loras)、[第三章第 3 节](#3-encoder-的独立执行与预算) |
-| 改动一：块哈希 | 多加一个键 | 正确性问题：漏掉了不报错，只会算出错的结果 | [第四章](#四prefix-cache-隔离块哈希要多加什么键) |
+| 改动一：block hash | 多加一个键 | 正确性问题：漏掉了不报错，只会算出错的结果 | [第四章](#四prefix-cache-隔离block-hash-要多加什么键) |
 | 改动二：embedding 之后 | 按掩码把 encoder 的输出盖上去 | 占位 token 照常查一次表，后面的 kernel 就不必知道有多模态这件事 | [第三章第 2 节](#2-多模态-token-与占位符如何进入-prompt) |
 | 改动三：线性层旁边 | 加一项 adapter 的增量 | 只按行号去取，不重排 token，省掉搬数据；代价是每层多两次 kernel launch | [第二章第 2 节](#2-同-batch-异构-adapter-的-kernel) |
 
@@ -158,7 +158,7 @@ multi-LoRA 要改的地方分布在四个模块里：
 | 模型侧 | 模型声明 `SupportsLoRA`；线性层被换成带 LoRA 分支的 `*WithLoRA` 包装层 | 第 2、3 节 |
 | 调度器 | 运行中的请求用到的 adapter 个数 ≤ `max_loras`，超了的 waiting 请求跳过 | 第 6 节 |
 | Model Runner | 每步算 token → adapter 的映射，交给 LoRA kernel<br/>每个 LoRA 层多两次 kernel<br/>CUDA graph 按有无 LoRA 分别录 | 第 2、7 节 |
-| KV Cache | 块哈希加 adapter 名与路径 | [第四章](#四prefix-cache-隔离块哈希要多加什么键) |
+| KV Cache | block hash 加 adapter 名与路径 | [第四章](#四prefix-cache-隔离block-hash-要多加什么键) |
 
 Table: multi-LoRA 要改的模块
 
@@ -548,7 +548,7 @@ Table: 不同配置下录的 CUDA graph
 | 模型侧 | 模型声明 `SupportsMultiModal`，提供 `embed_multimodal()`；在 `MultiModalRegistry` 里登记输入处理器 | 第 1 节 |
 | 调度器 | 多一种预算（encoder compute budget）和一种缓存（encoder cache）<br/>encoder 必须一次编完整张图，预算不够时只推进到图的前面 | 第 3、4 节 |
 | Model Runner | prefill 前先跑 encoder，输出按哈希缓存<br/>embedding 之后按 `is_mm_embed` 掩码覆盖 | 第 2、3 节 |
-| KV Cache | 块哈希加图片哈希与偏移 | [第四章](#四prefix-cache-隔离块哈希要多加什么键) |
+| KV Cache | block hash 加图片哈希与偏移 | [第四章](#四prefix-cache-隔离block-hash-要多加什么键) |
 
 Table: 多模态要改的模块
 
@@ -657,7 +657,7 @@ decoder 的输入必须是一条 `[num_tokens, hidden]` 的 embedding 矩阵。�
 
 ![先占位再覆盖：图片位置查表得到三行相同的向量，再按掩码换成 encoder 输出的 e0、e1、e2](/img/in-post/request-shapes-multi-lora-and-multimodal-mm-merge.svg)
 
-这样 decoder 看到的仍是一条普通的 embedding 矩阵，调度器和 KV 分块也仍然按普通 token 计数。
+这样 decoder 看到的仍是一条普通的 embedding 矩阵，调度器和 KV 分 block 也仍然按普通 token 计数。
 
 ```python title="_merge_multimodal_embeddings：布尔掩码就地覆盖"
 # vllm/model_executor/models/utils.py（简化）
@@ -839,7 +839,7 @@ Table: LLaVA 类与 Qwen2-VL 类一张图的显存
 
 **一张图真正贵的是它的 KV，不是 encoder 输出**。20 倍是这样来的：encoder 输出每个 token 只有一个 8192 维的向量；KV 是 80 层每层都存一份 K 和一份 V，每份 1024 维，`80 × 2 × 1024 ÷ 8192 = 20`。不同分辨率怎样折算成 token、encoder 自己的算量有多大，见[《多模态：vision encoder 的算量与 image token 的 KV 代价》](/multimodal-vision-encoder-cost-and-image-token-kv.html#四image-token-在-decoder-里真正的账)。
 
-图片占的 KV 直接进[《KV Cache》](/kv-cache-memory-core.html)那套按块管理的体系，[《Scheduler》](/scheduler-batch-and-fairness.html)的 Token Budget 也把 1369 个占位 token 当普通 prefill token 计费。
+图片占的 KV 直接进[《KV Cache》](/kv-cache-memory-core.html)那套按 block 管理的体系，[《Scheduler》](/scheduler-batch-and-fairness.html)的 Token Budget 也把 1369 个占位 token 当普通 prefill token 计费。
 
 #### 5.2 启动时要预留的两块显存
 
@@ -862,11 +862,11 @@ Table: LLaVA 类与 Qwen2-VL 类一张图的显存
 
 **视频自带音轨**时（Qwen-Omni 的 `use_audio_in_video`），同一段占位符同时属于视频和音频两个 feature，`gather_mm_embeddings()` 把两张掩码按位或（`|=`）合在一起。
 
-## 四、prefix cache 隔离：块哈希要多加什么键
+## 四、prefix cache 隔离：block hash 要多加什么键
 
 ### 1. 只看 token id 会复用错的 KV
 
-[《KV Cache》](/kv-cache-memory-core.html#1-block-hash链式哈希与-extra_keys)讲过，prefix cache 把 prompt 按 64 个 token 切成块，每块的哈希由上一块的哈希和本块的 token id 算出。哈希相同，就认为 KV 相同，直接复用。
+[《KV Cache》](/kv-cache-memory-core.html#1-block-hash链式哈希与-extra_keys)讲过，prefix cache 把 prompt 按 64 个 token 切成 block，每个 block 的哈希由上一个 block 的哈希和本 block 的 token id 算出。哈希相同，就认为 KV 相同，直接复用。
 
 这在前面几篇都成立，因为 KV 只由权重和输入 token 决定。现在两样都可能因请求而异：
 
@@ -877,30 +877,30 @@ Table: LLaVA 类与 Qwen2-VL 类一张图的显存
 
 ### 2. adapter 与图片各加什么键
 
-`hash_block_tokens()` 留了一个 `extra_keys` 参数，就是用来区分这些情况的。`generate_block_hash_extra_keys()`（`vllm/v1/core/kv_cache_utils.py`）为每个块收集。全部的键在[《KV Cache》](/kv-cache-memory-core.html#1-block-hash链式哈希与-extra_keys)里列过，这里只看 LoRA 和图片两种：
+`hash_block_tokens()` 留了一个 `extra_keys` 参数，就是用来区分这些情况的。`generate_block_hash_extra_keys()`（`vllm/v1/core/kv_cache_utils.py`）为每个 block 收集。全部的键在[《KV Cache》](/kv-cache-memory-core.html#1-block-hash链式哈希与-extra_keys)里列过，这里只看 LoRA 和图片两种：
 
-| 键 | 加在哪些块上 | 作用 |
+| 键 | 加在哪些 block 上 | 作用 |
 |---|---|---|
-| `("lora", lora_name, lora_path)` | 这个请求的**每一块** | 不同 adapter 各有一条哈希链；同一个名字换了路径，也算另一个 adapter |
-| `("mm", identifier, 图的起点 − 块的起点)` | 与图的占位区间**重叠的块** | 区分不同的图，以及同一张图的不同位置 |
+| `("lora", lora_name, lora_path)` | 这个请求的**每个 block** | 不同 adapter 各有一条哈希链；同一个名字换了路径，也算另一个 adapter |
+| `("mm", identifier, 图的起点 − block 的起点)` | 与图的占位区间**重叠的 block** | 区分不同的图，以及同一张图的不同位置 |
 
-Table: LoRA 和图片加进块哈希的键
+Table: LoRA 和图片加进 block hash 的键
 
-哈希是链式的，一块不同，后面所有块都不同。所以图片的键只要加在重叠的块上，图后面的文本块也自然被隔开。
+哈希是链式的，一个 block 不同，后面所有 block 都不同。所以图片的键只要加在重叠的 block 上，图后面的文本 block 也自然被隔开。
 
 ### 3. 命中条件与例子
 
-命中要同时满足三条：**token 前缀相同，adapter 相同，每一块里覆盖到的图和它的位置相同**。
+命中要同时满足三条：**token 前缀相同，adapter 相同，每个 block 里覆盖到的图和它的位置相同**。
 
-用一个具体的请求看。R1 用 adapter a，prompt 是 64 个 token 的文本、一张 576 token 的图 X、再加 40 个 token 的问题，一共 680 个 token，前 640 个正好写满 10 块。之后来了四个请求，文本前缀和图片尺寸都一样：
+用一个具体的请求看。R1 用 adapter a，prompt 是 64 个 token 的文本、一张 576 token 的图 X、再加 40 个 token 的问题，一共 680 个 token，前 640 个正好写满 10 个 block。之后来了四个请求，文本前缀和图片尺寸都一样：
 
-![R1 之后的四个请求：不加键时全部命中 10 块，其中三个用了错的 KV；加键后只复用真正相同的块](/img/in-post/request-shapes-multi-lora-and-multimodal-prefix-isolation.svg)
+![R1 之后的四个请求：不加键时全部命中 10 个 block，其中三个用了错的 KV；加键后只复用真正相同的 block](/img/in-post/request-shapes-multi-lora-and-multimodal-prefix-isolation.svg)
 
 **说明**：
 
-- **R2 同 adapter、同图，只是换了问题**：10 块全部命中，只需要算最后 40 个 token。多轮对话里反复问同一张图就是这种情况；
-- **R3 同 adapter、换了图**：图之前的 1 块文本还能复用，从图开始的 9 块都不命中，图后面的文本即使一样也不行；
-- **R4 换了 adapter**：一块都不命中，哪怕图和文本完全一样。R5 不用 adapter，也是同样的结果；
+- **R2 同 adapter、同图，只是换了问题**：10 个 block 全部命中，只需要算最后 40 个 token。多轮对话里反复问同一张图就是这种情况；
+- **R3 同 adapter、换了图**：图之前的 1 个 block 的文本还能复用，从图开始的 9 个 block 都不命中，图后面的文本即使一样也不行；
+- **R4 换了 adapter**：一个 block 都不命中，哪怕图和文本完全一样。R5 不用 adapter，也是同样的结果；
 - R4、R5 虽然要重算 KV，但图 X 的 encoder 输出如果还在 encoder cache 里，就不用再跑一次 encoder。encoder 默认不挂 LoRA，它的输出和 adapter 无关。
 
 由此可以推出一条部署上的影响：**同一段 system prompt，每个 adapter 都要存一份 KV**。[《KV Cache》](/kv-cache-memory-core.html)算的共享前缀只在同一个 adapter 的请求之间共享，adapter 越多，prefix cache 的命中率越低。
@@ -910,7 +910,7 @@ Table: LoRA 和图片加进块哈希的键
 键里放的是 adapter 的**名字和路径**，不是权重内容。如果把新权重覆盖到原来的目录，再用 `load_inplace=true` 重新加载：
 
 - GPU 槽位里换成了新权重；
-- 名字和路径都没变，旧权重算出的 KV 块**仍然会命中**，新请求前半段用旧 KV、后半段用新权重。
+- 名字和路径都没变，旧权重算出的 KV block**仍然会命中**，新请求前半段用旧 KV、后半段用新权重。
 
 vLLM 只在日志里打一条警告，不会清缓存。所以每次更新都放到一个新目录：
 
@@ -920,13 +920,13 @@ curl -X POST http://localhost:8000/v1/load_lora_adapter \
   -d '{"lora_name": "support", "lora_path": "/adapters/support/v2", "load_inplace": true}'
 ```
 
-路径一变，键就变了，旧的 KV 块不再命中，之后由 LRU 淘汰。在线强化学习这类频繁更新 adapter 的场景尤其要注意。
+路径一变，键就变了，旧的 KV block 不再命中，之后由 LRU 淘汰。在线强化学习这类频繁更新 adapter 的场景尤其要注意。
 
 ## 五、LoRA 与多模态同时使用
 
 ### 1. 一个请求走完全程
 
-把两种扩展放进同一个请求：adapter a，64 token 的文本、一张 576 token 的图 X、40 token 的问题，一共 680 个 token。为了看清分块，这里把 `max_num_batched_tokens` 设成 512，实例上没有别的请求，也没有可复用的 KV：
+把两种扩展放进同一个请求：adapter a，64 token 的文本、一张 576 token 的图 X、40 token 的问题，一共 680 个 token。为了看清分 block，这里把 `max_num_batched_tokens` 设成 512，实例上没有别的请求，也没有可复用的 KV：
 
 ![带 adapter 和图片的一个请求走完全程：第 1 步编码整张图并 prefill 512 个 token，第 2 步 prefill 剩下的 168 个，之后每步 decode 一个 token](/img/in-post/request-shapes-multi-lora-and-multimodal-whole-flow.svg)
 
@@ -964,7 +964,7 @@ curl -X POST http://localhost:8000/v1/load_lora_adapter \
 | 图片经处理器得到的张量 | API 进程里的输入处理，按内容缓存 | 主机内存 | 比单个请求长：同一张图再来可直接复用 | 随请求首次调度下发给 Worker | 第三章第 1 节 |
 | encoder 的输出 | Worker 在 prefill 前跑 encoder 得到，由 EngineCore 侧按图片哈希记账 | 张量在显存，账在 CPU 侧 | 这张图的占位 token 全部 prefill 完就可以清掉；没被挤出之前，同一张图再来可以复用 | 本实例的请求可按哈希共用同一份 | 第三章第 4 节 |
 | 标记哪些位置要被覆盖的布尔掩码 | 每步现算 | CPU 侧填好，拷到显存 | **一步** | 只有覆盖 embedding 那一步 | 第三章第 2 节 |
-| 块哈希里多出来的那个键 | 算块哈希时一起算 | CPU 侧，在块的元数据里 | 跟着块 | 只有调度器，Worker 不知道隔离这件事 | 第四章第 2 节 |
+| block hash 里多出来的那个键 | 算 block hash 时一起算 | CPU 侧，在 block 的元数据里 | 跟着 block | 只有调度器，Worker 不知道隔离这件事 | 第四章第 2 节 |
 
 Table: 输入变化带进来的新对象及其生命周期
 
@@ -984,7 +984,7 @@ Table: 输入变化带进来的新对象及其生命周期
 | **主机内存** | `max_cpu_loras × 414 MB` × Worker 数 | processor cache `4 GiB × (api_server_count + data_parallel_size)` |
 | **计算与 launch** | FLOPs +0.3%<br/>**+640 次 kernel launch / 步**（4 个线性层 × 2 × 80 层），必须进 CUDA graph<br/>每步一次 `sort` + `unique` | encoder 是 decoder 之前的一次独立 forward，可有自己的 CUDA graph<br/>占位 token 的 decoder 计算与普通 token 相同 |
 | **调度新约束** | 运行中的 adapter 个数 ≤ `max_loras`，超出的 waiting 请求被跳过，冷门 adapter 可能一直等<br/>重新读盘时整个 batch 一起等 | 每步的 encoder 计算有预算，一张图整体编码不可拆<br/>预算不够则只推进到图之前，甚至一个 token 都不算<br/>encoder-decoder 模型关闭 chunked prefill 与 prefix cache |
-| **正确性 / 隔离** | 块哈希加 adapter 的名字和路径：同一前缀在不同 adapter 下是两条哈希链、两份块 | 块哈希加图片哈希与偏移：相同 token 序列、不同图，从图开始全部不命中 |
+| **正确性 / 隔离** | block hash 加 adapter 的名字和路径：同一前缀在不同 adapter 下是两条哈希链、两份 block | block hash 加图片哈希与偏移：相同 token 序列、不同图，从图开始全部不命中 |
 
 Table: multi-LoRA 与多模态的开销对照
 
@@ -996,7 +996,7 @@ Table: multi-LoRA 与多模态的开销对照
 
 **PD 分离**（prefill 和 decode 放在两个实例上，算完的 KV 从 P 传到 D，见[《PD 分离》](/prefill-decode-disaggregation.html)）下，两种扩展各有要注意的地方：
 
-- **两个池要有同样的 adapter**：D 每一步 decode 都要乘 adapter，所以 P 和 D 都要加载它，名字、路径、权重都要一致。`max_loras` 也要一起规划：D 上的槽位名额满了，请求会先在 D 的 waiting 队列里等，还没开始拉 KV，P 上的源块就一直占着。
+- **两个池要有同样的 adapter**：D 每一步 decode 都要乘 adapter，所以 P 和 D 都要加载它，名字、路径、权重都要一致。`max_loras` 也要一起规划：D 上的槽位名额满了，请求会先在 D 的 waiting 队列里等，还没开始拉 KV，P 上的源 block 就一直占着。
 - **图片只在 prefill 时用到**：D 拿到 KV 就够了，不需要像素，也不需要 encoder 输出；它只要知道每张图占多少个占位 token。所以图片张量不必在两边各处理一遍。
 - **encoder 可以再拆出来，单独成一个池**：
   - `--mm-encoder-only` 让一个实例只跑 encoder，不加载语言模型；
@@ -1021,7 +1021,7 @@ Table: multi-LoRA 与多模态的开销对照
 - **多模态先占位、再覆盖**：HF processor 做预处理，占位 token 查表得到形状对、值错的 embedding，再按布尔掩码盖上 encoder 输出。chunk 边界可以切在一张图中间。
 - **encoder 有自己的预算和缓存**：一张图必须整体编码，预算不够就只推进到图之前，这是 Token Budget 模型的第一个例外。输出在图 prefill 完后可以清掉，没被挤出之前还能复用。
 - **一张图贵在它的 KV**：约为 encoder 输出的 20 倍，一直占到请求结束。
-- **prefix cache 靠块哈希里的键隔离**：adapter 的名字和路径加在每一块上，图片哈希与偏移加在与图重叠的块上。键里没有权重内容，所以更新 adapter 要换一个新路径。
+- **prefix cache 靠 block hash 里的键隔离**：adapter 的名字和路径加在每个 block 上，图片哈希与偏移加在与图重叠的 block 上。键里没有权重内容，所以更新 adapter 要换一个新路径。
 - 放到 PD 分离上，P 和 D 都要有同样的 adapter；图片只在 prefill 时用到，encoder 还可以单独成一个池。
 
 ## 八、自测
@@ -1059,7 +1059,7 @@ Table: multi-LoRA 与多模态的开销对照
 
    </details>
 
-5. 块哈希为什么要带 adapter 的名字和路径、图片的哈希与偏移？漏掉会怎样？把新权重覆盖到原目录再重新加载，又会怎样？
+5. block hash 为什么要带 adapter 的名字和路径、图片的哈希与偏移？漏掉会怎样？把新权重覆盖到原目录再重新加载，又会怎样？
 
    <details markdown="1"><summary>答案</summary>
 
@@ -1077,6 +1077,6 @@ Table: multi-LoRA 与多模态的开销对照
 [^q1]: 处理方法与代价：
     - **multi-LoRA**：一个 kernel 按行号 gather 处理全部 adapter；adapter 权重放在启动时分配好的槽位里，两级 LRU 换入换出。代价是每卡约 1.44 GB（例子里 8 个 rank-16 槽位，等于 15 个请求的 KV），和每步多 640 次 kernel launch，FLOPs 只多约 0.3%；
     - **多模态**：encoder 单独算预算，输出按图片哈希缓存，再用布尔掩码盖进占位位置。代价主要是图片 token 的 KV，约为 encoder 输出的 20 倍，占到请求结束；
-    - **隔离**：两者都在 prefix cache 的块哈希里加键。
+    - **隔离**：两者都在 prefix cache 的 block hash 里加键。
 
-    详见[第二章](#二multi-lora同一个-batch每一行乘不同的权重)、[第三章](#三多模态图片位置的-embedding-来自-encoder)、[第四章](#四prefix-cache-隔离块哈希要多加什么键)、[第五章第 4 节](#4-两个扩展的开销对照)。
+    详见[第二章](#二multi-lora同一个-batch每一行乘不同的权重)、[第三章](#三多模态图片位置的-embedding-来自-encoder)、[第四章](#四prefix-cache-隔离block-hash-要多加什么键)、[第五章第 4 节](#4-两个扩展的开销对照)。

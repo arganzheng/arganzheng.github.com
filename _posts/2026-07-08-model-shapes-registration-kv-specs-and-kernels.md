@@ -4,7 +4,7 @@ series: deep-dive-into-vllm
 title: 大模型推理系统揭秘（14）：模型形态的扩展：模型注册、KV 规格与 kernel
 tags: [AI, AI-Infra, Inference]
 catalog: true
-updated: 2026-12-29
+updated: 2027-01-02
 date: 2026-07-08
 ---
 
@@ -85,7 +85,7 @@ Table: 模型层、运行时层、算子层与整体架构的对应
 
 **说明**：
 
-- **运行时层横跨两边**，所以最贵。以 MLA 为例：Worker 按新的形状分配张量，调度器按新的页大小算「还能放多少块」。两边算的不一样，就会写错位置或者爆显存。
+- **运行时层横跨两边**，所以最贵。以 MLA 为例：Worker 按新的形状分配张量，调度器按新的页大小算「还能放多少 block」。两边算的不一样，就会写错位置或者爆显存。
 - **Frontend 不在这三层里**。新模型常常还要配一套 chat template 和工具调用格式，它们在 API 进程里处理，和模型怎样计算无关，见[《从 messages 到 token》](/messages-to-tokens-chat-template.html)和[《从 token 到响应》](/tokens-to-response-output-parsing.html)。
 
 ### 3. 接入一个模型时产生的几个对象
@@ -96,7 +96,7 @@ Table: 模型层、运行时层、算子层与整体架构的对应
 | `_ModelInfo`：模型支持哪些能力 | 注册表**在一个子进程里**探测 | 主进程 | 整个实例，并缓存在磁盘上 | 第三章第 1 节 |
 | 模型类 | Worker 进程才 import | 只在 Worker | 整个实例 | 第三章第 1 节 |
 | `WeightsMapper`：权重改名规则 | 模型类自带 | Worker | 主要用在装权重时；LoRA、量化也用它对名字 | 第三章第 2 节 |
-| `KVCacheLayerConfig`：每层的 KV 规格 | 每个 attention 层声明，启动时汇总 | 两侧都要：调度器据此管块，Worker 据此分配张量 | 整个实例 | 第四章第 1 节 |
+| `KVCacheLayerConfig`：每层的 KV 规格 | 每个 attention 层声明，启动时汇总 | 两侧都要：调度器据此管 block，Worker 据此分配张量 | 整个实例 | 第四章第 1 节 |
 | forward context：这一步的 attention 参数 | ModelRunner 每步放进去 | Worker | **一步** | 第四章第 2 节 |
 | Attention 后端 | attention 层构造时选定 | Worker | 整个实例 | 第五章第 1 节 |
 
@@ -507,9 +507,9 @@ return FullAttentionManager.layer_config(spec)
 
 | 层 | `spec` | manager | 一页放什么 |
 |---|---|---|---|
-| 普通 attention | `AttentionSpec` | `FullAttentionManager` | 一块 token 的 K 和 V，请求结束才释放 |
-| 滑动窗口 | `AttentionSpec` | `SlidingWindowManager` | 同上，窗口外的块可以提前释放 |
-| MLA | `MLAAttentionSpec` | `FullAttentionManager` | 一块 token 的 latent，不分 K、V |
+| 普通 attention | `AttentionSpec` | `FullAttentionManager` | 一个 block 的 K 和 V，请求结束才释放 |
+| 滑动窗口 | `AttentionSpec` | `SlidingWindowManager` | 同上，窗口外的 block 可以提前释放 |
+| MLA | `MLAAttentionSpec` | `FullAttentionManager` | 一个 block 的 latent，不分 K、V |
 | Mamba 类 | `MambaSpec` | `MambaManager` | 一份定长状态，大小与 token 数无关 |
 
 Table: 几种状态的规格与管理方式
@@ -520,9 +520,9 @@ Table: 几种状态的规格与管理方式
 
 滑动窗口层算位置 12 的 token 时，前面 0 到 11 已经算完，窗口是 6，只看得到位置 7 到 12。第 1 个 block 里是 token 0 到 3，全部用不到，可以释放；第 2 个 block 里还有 token 7，要留着。
 
-#### 1.3 一页多少字节，能放多少块
+#### 1.3 一页多少字节，能放多少 block
 
-一层里一块的字节数：
+一层里一个 block 的字节数：
 
 > `block_size` × KV 头数 × (K 的维数 + V 的维数) × 每个数的字节数
 
@@ -532,27 +532,27 @@ Table: 几种状态的规格与管理方式
 |---|---|---|
 | KV 头数 | 8 | 1 |
 | K 的维数 + V 的维数 | 128 + 128 | 576 + 0 |
-| 一层一块 | 64 × 8 × 256 × 2 = 262,144 字节（256 KiB） | 64 × 1 × 576 × 2 = 73,728 字节（72 KiB） |
+| 一层一个 block | 64 × 8 × 256 × 2 = 262,144 字节（256 KiB） | 64 × 1 × 576 × 2 = 73,728 字节（72 KiB） |
 
 Table: 一层里一个 block 占多少显存
 
-调度器再用它算能放多少块。Qwen3-8B 有 36 层，一个 block 在每层各占一页，共 36 × 256 KiB = 9 MiB。假设单卡留给 KV Cache 的显存是 18 GiB，就能放 18 GiB ÷ 9 MiB = 2048 块，也就是 2048 × 64 = 131,072 个 token。
+调度器再用它算能放多少 block。Qwen3-8B 有 36 层，一个 block 在每层各占一页，共 36 × 256 KiB = 9 MiB。假设单卡留给 KV Cache 的显存是 18 GiB，就能放 18 GiB ÷ 9 MiB = 2048 个 block，也就是 2048 × 64 = 131,072 个 token。
 
-调度器按这份规格算块数，Worker 按同一份规格分配张量。新模型换了规格，两边的数一起变，模型文件里不用再写别的。
+调度器按这份规格算 block 数，Worker 按同一份规格分配张量。新模型换了规格，两边的数一起变，模型文件里不用再写别的。
 
 #### 1.4 声明之后：分组和分配由运行时完成
 
 ```mermaid
-%% 图：KV 规格从模型层到调度器：层只声明，分组、算块数和分配都由运行时完成
+%% 图：KV 规格从模型层到调度器：层只声明，分组、算 block 数和分配都由运行时完成
 flowchart TB
     A["<b>Worker：每个 attention 层</b><br/>get_kv_cache_config() 返回本层的规格"]
     B["<b>Worker：get_kv_cache_layer_configs</b><br/>• 收集「层名 → 规格」<br/>• 跳过共用别层 KV 的层、不缓存的层"]
-    D["<b>EngineCore：分组</b><br/>• 规格相容的层放一组，共用 block table<br/>• 按页大小算出能放多少块"]
+    D["<b>EngineCore：分组</b><br/>• 规格相容的层放一组，共用 block table<br/>• 按页大小算出能放多少 block"]
     E["<b>Worker：GPU 显存</b><br/>按规格的形状分配 KV 张量"]
     K["<b>EngineCore：KVCacheManager</b><br/>每组用自己的 manager 分配、回收、查前缀"]
     A --> B
     B -- "启动时发给 EngineCore" --> D
-    D -- "分配多少块" --> E
+    D -- "分配多少 block" --> E
     D -- "分成哪几组" --> K
     classDef w fill:#e8f5e9,stroke:#2e7d32;
     classDef c fill:#fff8e1,stroke:#f9a825;
@@ -650,7 +650,7 @@ Table: 一步里的数据走哪条路
 
 - **模型只看到一条 4 个 token 的序列**，不知道它们属于两个请求。RoPE 只要 `positions` 就能算。
 - **attention 要分清两个请求**，靠的是 `seq_lens` 和 `block_table`：R1 的 q 读 block 3 和 1 里的 7 个位置，R0 的 q 只读 block 2 里的 3 个。
-- **`slot_mapping` 是新 K、V 写到哪一格**（[《KV Cache》写入一节](/kv-cache-memory-core.html#2-写入prefill-批量写decode-逐-slot-追加)），等于 block 编号 × 4 + 块内偏移。R1 的位置 6 在第 2 个 block、偏移 2，写到 1 × 4 + 2 = 6；R0 写到 2 × 4 + 0、1、2，也就是 8、9、10。
+- **`slot_mapping` 是新 K、V 写到哪一格**（[《KV Cache》写入一节](/kv-cache-memory-core.html#2-写入prefill-批量写decode-逐-slot-追加)），等于 block 编号 × 4 + block 内偏移。R1 的位置 6 在第 2 个 block、偏移 2，写到 1 × 4 + 2 = 6；R0 写到 2 × 4 + 0、1、2，也就是 8、9、10。
 
 ModelRunner 怎样把 `SchedulerOutput` 变成这些张量，见[《GPU 执行（上）》第二章](/gpu-execution-kernels-and-graphs.html#二forward-之前scheduleroutput-如何变成-gpu-张量)。
 
@@ -991,7 +991,7 @@ return FullAttentionManager.layer_config(spec)
 
 - [只有一个「头」](#mla-heads)，[宽度是 576](#mla-head-size)。`MLAAttentionSpec` 把 V 的宽度固定为 0，一页的字节数就只算一份。
 - [不随 TP 切分](#mla-tp)：latent 是所有头共用的，每张卡都要存完整的一份。
-- [管理方式和普通 attention 一样](#mla-mgr)：分配、回收、前缀缓存都按块进行。前缀命中时共享整个块，里面存什么格式不影响，不需要转换。
+- [管理方式和普通 attention 一样](#mla-mgr)：分配、回收、前缀缓存都按 block 进行。前缀命中时共享整个 block，里面存什么格式不影响，不需要转换。
 
 需要关心格式的是跨实例搬 KV：PD 分离时，MLA 的 latent 每个 TP rank 都有完整的一份，不用像 GQA 那样按头切开再拼（[《PD 分离》](/prefill-decode-disaggregation.html)）。
 
@@ -1239,7 +1239,7 @@ Table: 三层各接住什么差异
 
    <details markdown="1"><summary>答案</summary>
 
-   缓存的内容变了：不是 K、V 两份，而是一个 576 维的向量。一页的字节数变了，Worker 分配张量、调度器算能放多少块都要跟着变，所以要有新的 `MLAAttentionSpec`；读缓存的方式也变了，所以要有专门的 MLA 后端。分配和回收仍然按块进行，`FullAttentionManager` 可以照用。
+   缓存的内容变了：不是 K、V 两份，而是一个 576 维的向量。一页的字节数变了，Worker 分配张量、调度器算能放多少 block 都要跟着变，所以要有新的 `MLAAttentionSpec`；读缓存的方式也变了，所以要有专门的 MLA 后端。分配和回收仍然按 block 进行，`FullAttentionManager` 可以照用。
 
    </details>
 
@@ -1247,7 +1247,7 @@ Table: 三层各接住什么差异
 
    <details markdown="1"><summary>答案</summary>
 
-   写在 manager 上。`spec` 只说一页长什么样，`manager_config` 说怎样管理：滑窗层用 `SlidingWindowManager`，窗口之外的块可以提前释放；普通层用 `FullAttentionManager`，请求结束才释放。
+   写在 manager 上。`spec` 只说一页长什么样，`manager_config` 说怎样管理：滑窗层用 `SlidingWindowManager`，窗口之外的 block 可以提前释放；普通层用 `FullAttentionManager`，请求结束才释放。
 
    </details>
 

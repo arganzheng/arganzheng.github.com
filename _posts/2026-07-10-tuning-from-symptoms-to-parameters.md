@@ -101,7 +101,7 @@ Table: 本文的章节安排
 | ^^ | `--long-prefill-token-threshold` | 0（不限） | 一个请求每步最多读多少 prompt token |
 | KV 池 | `--kv-cache-dtype` | 跟随模型 | 设成 `fp8`，每个 token 的 KV 减半 |
 | ^^ | `--max-model-len` | 模型支持的长度 | 单个请求最长多少 token |
-| ^^ | `--watermark` | 0 | 接新请求时，留出这个比例的空闲块 |
+| ^^ | `--watermark` | 0 | 接新请求时，留出这个比例的空闲 block |
 | ^^ | `--gpu-memory-utilization` | NVIDIA 卡上通常是 1.0 | 这个实例最多用多少显存，一般不用设，见[第四章](#5-显存怎么分默认就够好别往下调) |
 | 顺序 | `--scheduling-policy` | `fcfs`，先到先得 | 设成 `priority`，按请求带的优先级排 |
 
@@ -231,7 +231,7 @@ Table: TPOT、ITL 高和频繁抢占：症状、确认方法与先动的参数
 
 #### 3.3 前缀命中率下降
 
-先分清是哪一种：prompt 的开头变了，对不上；还是缓存的块被挤掉了。
+先分清是哪一种：prompt 的开头变了，对不上；还是缓存的 block 被挤掉了。
 
 | 症状 | 确认方法 | 先动什么 | 代价 |
 |---|---|---|---|
@@ -242,9 +242,9 @@ Table: 前缀命中率下降的两种原因
 
 **说明**：
 
-- **`kv_block_idle_before_evict_seconds` 记的是**：一个 KV 块从分配出来或最后一次命中，到被别的请求占走，隔了多久。
-- **用它怎样判断**：比如同一段 system prompt 平均 60 秒来一次。这个时间从 300 秒缩短到 20 秒，说明块还没等到下一次就被挤掉了，要扩大 KV 池；如果还是 300 秒，块一直都在，那就是 prompt 的开头变了。
-- **它默认没有**，要加 `--kv-cache-metrics`，默认只抽查 1% 的块。
+- **`kv_block_idle_before_evict_seconds` 记的是**：一个 KV block 从分配出来或最后一次命中，到被别的请求占走，隔了多久。
+- **用它怎样判断**：比如同一段 system prompt 平均 60 秒来一次。这个时间从 300 秒缩短到 20 秒，说明 block 还没等到下一次就被挤掉了，要扩大 KV 池；如果还是 300 秒，block 一直都在，那就是 prompt 的开头变了。
+- **它默认没有**，要加 `--kv-cache-metrics`，默认只抽查 1% 的 block。
 - **有多个副本时**，还要查请求有没有按前缀分到同一个副本（[《Multi-GPU》](/multi-gpu-scaling-strategies.html#3-前缀缓存不共享)）。
 
 把 KV 放到 CPU 内存，见[《KV 分层与共享》](/tiered-and-shared-kv-cache.html)。
@@ -285,7 +285,7 @@ Table: 吞吐低和流量突增：症状、确认方法与先动的参数
 
 | 症状 | 确认方法 | 先动什么 | 代价 |
 |---|---|---|---|
-| P 算得快，TTFT 仍高 | P 的 `request_prefill_time_seconds` 正常；D 的 `deferred` 等待数不为 0，或 `nixl_xfer_time_seconds` 变长 | 补最长的那一段：D 分不到块就加 D，传得慢就查网络，都正常就查 Proxy 往返和握手 | 加 D 要多用卡 |
+| P 算得快，TTFT 仍高 | P 的 `request_prefill_time_seconds` 正常；D 的 `deferred` 等待数不为 0，或 `nixl_xfer_time_seconds` 变长 | 补最长的那一段：D 分不到 block 就加 D，传得慢就查网络，都正常就查 Proxy 往返和握手 | 加 D 要多用卡 |
 | 网络平均带宽不高，交接很慢 | `nixl_bytes_transferred` ÷ `nixl_num_descriptors` 很小，或 `nixl_post_time_seconds` 变长 | 先减少小片段；再查网卡和 GPU 的拓扑、最慢的那几次传输 | 可能要换 KV 布局或部署位置 |
 | P 的 KV 越来越满 | P 的 `kv_cache_usage_perc` 上涨，处理中的请求却没变多 | 查算完的 KV 保留了多久：D 接不过来就加 D，再查读完通知有没有送到 | 加 D 要多用卡 |
 | D 在分离后仍有 ITL 尖峰 | D 的 `num_preemptions` 在涨，或 `iteration_tokens_total` 里有大步（D 在重算） | 有抢占就扩大 D 的 KV 池；有重算就查为什么加载失败 | 并发 ↓，或多用卡 |
@@ -403,7 +403,7 @@ Table: 一直有 prompt 在排队时，两种预算的吞吐
 
 **再加上新请求读 prompt 的时间**。服务稳定时，走一个就进一个。每个请求生成 300 个 token，也就是待 300 步，所以平均每步有 N ÷ 300 个新请求进来。它们要读多少，取决于有没有命中前缀缓存：
 
-- **命中**：公共前缀 2000 个 token，缓存按 64 个一块来存，写满的有 31 块，能用 1984 个，还要读 2050 − 1984 = **66 个**。
+- **命中**：公共前缀 2000 个 token，缓存按 64 个一个 block 来存，写满的有 31 个 block，能用 1984 个，还要读 2050 − 1984 = **66 个**。
 - **没命中**：要读完整的 **2050 个**。
 
 拿 64 个请求、没命中算一遍：平均每步有 64 ÷ 300 ≈ 0.21 个新请求。没有新请求的步是 10.7 ms，有一个的步是 98 ms，平均 10.7 + 0.21 × (98 − 10.7) ≈ 29 ms。用户看到的 TPOT 就是这个平均值，是只算生成的近三倍。
@@ -469,7 +469,7 @@ Table: 同样的 TPOT 目标，三种情况下的名额
 
 #### 4.1 被抢占的请求要付出什么
 
-正在生成的请求，每写满一个 KV 块就要再拿一个。池子空了，调度器就让一个请求退出：先到先得的策略下，退出的是最后加入的那个。它的块全部收回，已经算过的 token 清零，回到等待队列的最前面。块怎样收回、又给了谁，[《Scheduler》](/scheduler-batch-and-fairness.html#4-preemptionrunning-里的请求缺-block)里有一步一步的图。这里看被抢占的请求 C 付出多少时间：
+正在生成的请求，每写满一个 KV block 就要再拿一个。池子空了，调度器就让一个请求退出：先到先得的策略下，退出的是最后加入的那个。它的 block 全部收回，已经算过的 token 清零，回到等待队列的最前面。block 怎样收回、又给了谁，[《Scheduler》](/scheduler-batch-and-fairness.html#4-preemptionrunning-里的请求缺-block)里有一步一步的图。这里看被抢占的请求 C 付出多少时间：
 
 ![被抢占的请求 C 经历的时间](/img/in-post/tuning-from-symptoms-to-parameters-preemption.svg)
 
@@ -477,7 +477,7 @@ Table: 同样的 TPOT 目标，三种情况下的名额
 
 - **C 要重读的不只是 prompt**。它在生成到第 250 个 token 时被抢占，再次开始时要重读 2050 + 250 = 2300 个 token，这一步约 109 ms，同一步里的其他请求也跟着卡一下。
 - **用户看到的是输出突然停住**，停多久取决于要等多久才有空位。
-- **前缀缓存可能找回一部分**。如果 C 原来的块还没有被别人占用，就不用重算；但池子已经满了，这些块往往很快就被拿走。
+- **前缀缓存可能找回一部分**。如果 C 原来的 block 还没有被别人占用，就不用重算；但池子已经满了，这些 block 往往很快就被拿走。
 
 #### 4.2 一直有抢占时怎么办
 
@@ -485,7 +485,7 @@ Table: 同样的 TPOT 目标，三种情况下的名额
 
 1. 减小 KV 或加副本，从根本上解决放不下的问题；
 2. 减少名额，让进来的请求都有足够的空间长大；
-3. 设 `--watermark 0.02`，接新请求时留出 2% 的空闲块给正在生成的请求用。这里约等于 1 GiB、2.6 万个 token，代价是并发少约 2%。
+3. 设 `--watermark 0.02`，接新请求时留出 2% 的空闲 block 给正在生成的请求用。这里约等于 1 GiB、2.6 万个 token，代价是并发少约 2%。
 
 > [!NOTE] 默认打开的保护：整条 prompt 放得下才接
 >
@@ -525,7 +525,7 @@ GPU KV cache size: 1,310,720 tokens, Maximum concurrency for 8,192 tokens per re
 
 #### 5.4 把最大长度设成业务需要的
 
-`max_model_len` 本身不占显存，KV 块是用到才分的。但它决定了一个请求最多能占多少。支持 128K 上下文的模型，一条拉满的请求在每张卡上占 5 GiB，十条就占满整个池子。业务用不到这么长，就设成实际需要的长度，这是最便宜的保护。
+`max_model_len` 本身不占显存，KV block 是用到才分的。但它决定了一个请求最多能占多少。支持 128K 上下文的模型，一条拉满的请求在每张卡上占 5 GiB，十条就占满整个池子。业务用不到这么长，就设成实际需要的长度，这是最便宜的保护。
 
 ### 6. 入口：早点拒绝，好过一起超时
 
@@ -621,7 +621,7 @@ Table: 前缀命中与没命中时的两组参数
 | 时间花在哪一段 | `request_queue_time_seconds`<br/>`request_prefill_time_seconds`<br/>`request_decode_time_seconds` | 排队、读 prompt、生成 |
 | 进引擎之前用了多久 | `request_render_duration_seconds` | 套模板、分词和处理图片，不在上面三段里 |
 | 现在有多少请求 | `num_requests_running`<br/>`num_requests_waiting_by_reason` | 等待的原因分两种：`capacity` 是碰到了限制，`deferred` 是在等 LoRA 名额、KV 传输或 schema 编译 |
-| KV 池 | `kv_cache_usage_perc`<br/>`num_preemptions` | 1 表示 100%。只作为缓存留着的块算空闲 |
+| KV 池 | `kv_cache_usage_perc`<br/>`num_preemptions` | 1 表示 100%。只作为缓存留着的 block 算空闲 |
 | 单个请求被抢占几次 | `request_num_preemptions` | 第一个桶里同时有 0 次和 1 次的请求 |
 | 前缀命中率 | `prefix_cache_hits`<br/>`prefix_cache_queries` | 单位是 token |
 | prompt 从哪来 | `prompt_tokens_by_source` | `local_compute` 是真正要算的，另外两种来自本机缓存和外部传输 |
@@ -630,7 +630,7 @@ Table: 前缀命中与没命中时的两组参数
 | 产出 | `generation_tokens`<br/>`request_success` | 后者按结束原因分类 |
 | 入口拒绝了多少 | `admission_rejections` | 按触发的是哪个上限分类 |
 | 投机解码猜得准不准 | `spec_decode_num_accepted_tokens`<br/>`spec_decode_num_draft_tokens` | 前者除以后者是接受率。配置了投机解码才有 |
-| 缓存的块能留多久 | `kv_block_idle_before_evict_seconds`<br/>`kv_block_lifetime_seconds`<br/>`kv_block_reuse_gap_seconds` | 分别是被占走前闲了多久、一共留了多久、两次命中隔多久。要加 `--kv-cache-metrics` |
+| 缓存的 block 能留多久 | `kv_block_idle_before_evict_seconds`<br/>`kv_block_lifetime_seconds`<br/>`kv_block_reuse_gap_seconds` | 分别是被占走前闲了多久、一共留了多久、两次命中隔多久。要加 `--kv-cache-metrics` |
 | 算力和显存带宽用了多少 | `estimated_flops_per_gpu`<br/>`estimated_read_bytes_per_gpu`<br/>`estimated_write_bytes_per_gpu` | 按模型结构估算，不是硬件计数。要加 `--enable-mfu-metrics` |
 
 Table: 常用的 vLLM 指标（v0.35.0）

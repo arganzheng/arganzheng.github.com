@@ -43,7 +43,7 @@ flowchart TB
         direction TB
         S1["<b>① 进程与边界（第三章）</b><br/>• vLLM：一个调度器指挥 N 个被动 worker，决策跨进程传<br/>• SGLang：每个 rank 一份调度器，与执行同进程，决策不传<br/>• 来源：出发点"]
         S2["<b>② 排哪条队列（第四章）</b><br/>• vLLM：一个 token 预算，running 先、waiting 后<br/>• SGLang：先试 prefill batch，否则 decode<br/>• SGLang 按预估的未来 KV 准入<br/>• 来源：出发点"]
-        S3["<b>③ KV 存在哪张表（第五章）</b><br/>• vLLM：块为单位（默认 64 个 token）、哈希链定位、请求持块表<br/>• SGLang：token 槽为单位、基数树定位、矩阵记槽号<br/>• 来源：出发点"]
+        S3["<b>③ KV 存在哪张表（第五章）</b><br/>• vLLM：block 为单位（默认 64 个 token）、哈希链定位、请求持 block table<br/>• SGLang：token 槽为单位、基数树定位、矩阵记槽号<br/>• 来源：出发点"]
         S4["<b>④ GPU 上谁执行（第六章）</b><br/>• runner 与 worker 的位置不同<br/>• attention 后端与图捕获的配置方式不同<br/>• 来源：② 的推论"]
         S5["<b>⑤ 多卡怎么切（第七章）</b><br/>• 共同的那一组几乎一样<br/>• 分叉在 DeepSeek 式大规模 MoE 带来的那一组<br/>◦ vLLM：多个 EngineCore 组成 DP<br/>◦ SGLang：在一个 TP 组内划分 attention DP<br/>• 来源：① 的推论"]
         S6["<b>⑥ PD 分离与多级缓存（第八章）</b><br/>• vLLM：一个 KVConnector 抽象加多个实现，路由交给外部<br/>• SGLang：P / D 两套队列内置，网关原生路由<br/>• 多级缓存：vLLM 走 connector，SGLang 长在基数树上<br/>• 来源：定位"]
@@ -76,10 +76,10 @@ flowchart TB
 
 **说明**：
 
-- **两个出发点**（[第二章](#二两个出发点)）：vLLM 从显存碎片出发，SGLang 从前缀复用出发；功能后来大面积重叠，但块哈希表与基数树这两种数据结构没换，后面的分叉里有几处要回到这里找原因。
+- **两个出发点**（[第二章](#二两个出发点)）：vLLM 从显存碎片出发，SGLang 从前缀复用出发；功能后来大面积重叠，但 block hash 表与基数树这两种数据结构没换，后面的分叉里有几处要回到这里找原因。
 - **进程与边界**（[第三章](#三进程与边界请求从-http-到-gpu)）：这是全篇最底层的一处分叉，后面几处多半是它的推论。决策要不要跨进程传，决定了有没有「翻译层」这笔开销，也决定了调度器要不要保证确定性。
 - **排哪条队列**（[第四章](#四调度一个-token-预算-vs-两条队列)）：vLLM 不分阶段，KV 不够了再抢占；SGLang 分阶段，收请求时就按预估预留，不够时批量撤回并调整预估。长 prompt 和大量 decode 混在一起时，两种做法差得最多。
-- **KV 存在哪张表**（[第五章](#五kv-cache块哈希表-vs-基数树)）：块粒度与 token 粒度的差别直接决定了前缀命中的精度和索引的开销，[第五章第 3 节](#3-差异的后果)列出后果。
+- **KV 存在哪张表**（[第五章](#五kv-cacheblock-hash-表-vs-基数树)）：block 粒度与 token 粒度的差别直接决定了前缀命中的精度和索引的开销，[第五章第 3 节](#3-差异的后果)列出后果。
 - **GPU 上谁执行**（[第六章](#六gpu-执行)）：这一层两边最接近，差异主要在配置方式，不在机制。
 - **多卡怎么切**（[第七章](#七多卡)）：共同部分几乎一致，分叉在大规模 MoE 那一组能力上，其中差得最多的是 attention 的 DP 放在哪一层。
 - **PD 分离与多级缓存**（[第八章](#八pd-分离与多级缓存)）：PD 分离的差别来自「定位」，不是「能力」：vLLM 一个抽象加多个实现，把编排留给外部；SGLang 把两套队列和网关放进仓库。多级缓存两边都内置，只是挂的位置不同。
@@ -96,8 +96,8 @@ flowchart TB
 |---|---|---|---|---|
 | 这一轮的调度决策 | 一份，在 EngineCore 进程，**序列化后跨进程**发给每个 worker | **每个 rank 各算一份相同的**，不传 | vLLM 多一次序列化和一层翻译；SGLang 必须保证各 rank 的输入相同、计算确定 | 第三章第 3 节 |
 | 请求对象 | 权威的一份在 EngineCore；worker 里有一份副本，靠每步增量同步 | 调度与执行同进程，**只有一份** | vLLM 要保证两份对得上；SGLang 没有这个问题，但执行侧也不能独立于调度演进 | 第三章 |
-| KV 的复用索引 | 块哈希表，以块为单位（默认 64 个 token） | 基数树，以 token 为单位（页大小默认 1） | 同样 1000 个 token 的前缀，vLLM 命中 960 个，SGLang 命中 1000 个 | 第五章第 3 节 |
-| 这个请求占了哪些 KV | 一张 block table，记块号 | `req_to_token` 矩阵的一行，记槽号 | vLLM 一格管 64 个 token，SGLang 一格管 1 个 | 第五章第 2 节 |
+| KV 的复用索引 | block hash 表，以 block 为单位（默认 64 个 token） | 基数树，以 token 为单位（页大小默认 1） | 同样 1000 个 token 的前缀，vLLM 命中 960 个，SGLang 命中 1000 个 | 第五章第 3 节 |
+| 这个请求占了哪些 KV | 一张 block table，记 block id | `req_to_token` 矩阵的一行，记槽号 | vLLM 一格管 64 个 token，SGLang 一格管 1 个 | 第五章第 2 节 |
 | 前缀命中了多少 | worker **不知情**，只是少收到几个要算的 token | 调度与执行共享同一棵树 | 想在执行侧按命中做优化，SGLang 可以，vLLM 只能放在调度侧 | 第五章第 3 节 |
 | 上一轮刚采出的 token | worker 的显存，按请求的 slot 取 | 本进程的显存，按 `req_pool_idx` 取 | 两边都不用等 token 回到 CPU 就能排下一轮 | 第四章第 4 节 |
 | P 和 D 怎样配对 | **外部**的 proxy 或路由器 | 随仓库发布的网关 | 决定了配对时能不能直接用引擎内部的状态（KV 在哪、队列多长） | 第八章 |
@@ -115,7 +115,7 @@ Table: 同一批对象在两套系统里的位置与后果
 
 **1、出发点不同，功能面已经重叠。**
 
-vLLM 从 PagedAttention 出发，要解决 KV cache 的显存碎片，办法是分块。SGLang 从 RadixAttention 出发，要解决 LM 程序里大量共享前缀的重复计算，办法是用基数树管理 KV 的复用。
+vLLM 从 PagedAttention 出发，要解决 KV cache 的显存碎片，办法是分 block。SGLang 从 RadixAttention 出发，要解决 LM 程序里大量共享前缀的重复计算，办法是用基数树管理 KV 的复用。
 
 今天 vLLM 默认开 prefix caching，SGLang 也有分页 allocator；chunked prefill、投机解码、结构化输出、PD 分离、多模态，两边都有。差别不在「有没有」，而在「状态放在哪、谁调谁」。
 
@@ -134,7 +134,7 @@ SGLang 为 DeepSeek 式的大规模 MoE 部署集成了一整套：DP attention�
 | 二 | 两个出发点 | PagedAttention 与 RadixAttention 各自解决什么问题；它们在今天结构里留下的痕迹 |
 | 三 | 进程与边界 | 一个请求从 HTTP 到 GPU 各经过哪些进程；一个调度器 vs N 个调度器 |
 | 四 | 调度 | 一个 token 预算 vs 两条队列；抢占 vs 撤回；两种 CPU / GPU 重叠；batch 有没有阶段 |
-| 五 | KV Cache | 块哈希表 vs 基数树；block table vs `req_to_token`；同一段前缀各命中多少 |
+| 五 | KV Cache | block hash 表 vs 基数树；block table vs `req_to_token`；同一段前缀各命中多少 |
 | 六 | GPU 执行 | ModelRunner、attention backend 的选择、CUDA Graph 的配置方式 |
 | 七 | 多卡 | TP / PP / EP / DP 的共同点；DP attention、EPLB、TBO / DBO 的分叉 |
 | 八 | PD 分离与多级缓存 | `KVConnector` vs `disaggregation/`；谁来做 P / D 路由；D 满了请求停在哪；多级缓存挂在哪 |
@@ -153,8 +153,8 @@ Table: 本文的章节安排
 vLLM 的起点是 2023 年的 PagedAttention 论文（SOSP'23）。
 
 - **问题**：按最大长度预分配 KV cache 的系统，真正存放有效 KV 的显存只占两三成，其余被内部碎片、外部碎片和预留吃掉（[《KV Cache》](/kv-cache-memory-core.html)）。
-- **答案**：借用操作系统的虚拟内存。KV 按固定大小的块分配，请求持一张 block table，attention kernel 按表查块。
-- **影响**：块成了分配单位，continuous batching、抢占、prefix caching、PD 分离的 KV 交接就都以块为单位展开。
+- **答案**：借用操作系统的虚拟内存。KV 按固定大小的 block 分配，请求持一张 block table，attention kernel 按表查 block。
+- **影响**：block 成了分配单位，continuous batching、抢占、prefix caching、PD 分离的 KV 交接就都以 block 为单位展开。
 
 ### 2. SGLang：前缀复用
 
@@ -172,9 +172,9 @@ SGLang 的起点是同年年底的论文《SGLang: Efficient Execution of Struct
 
 | 差异 | vLLM | SGLang |
 |---|---|---|
-| 复用的单位 | **块**：按块内容哈希，整块才能命中；块有引用计数 | **token 序列**：树节点的 key 是一段 token，可以停在任意位置命中（`page_size` > 1 时按页对齐）；节点有锁计数 |
-| 调度器怎样看待命中 | 当作「这个请求少算几块」，顺序仍按 FCFS 或优先级 | 可以当作排序依据：`lpm`（longest prefix match）、`dfs-weight` 等策略先跑命中长的 |
-| 状态归谁管 | KVCacheManager 管块，Scheduler 管请求，之间是明确的接口 | `UnifiedRadixCache` 同时是 KV 索引、前缀匹配器和驱逐器，Scheduler 直接持有它 |
+| 复用的单位 | **block**：按 block 内容哈希，整个 block 才能命中；block 有引用计数 | **token 序列**：树节点的 key 是一段 token，可以停在任意位置命中（`page_size` > 1 时按页对齐）；节点有锁计数 |
+| 调度器怎样看待命中 | 当作「这个请求少算几个 block」，顺序仍按 FCFS 或优先级 | 可以当作排序依据：`lpm`（longest prefix match）、`dfs-weight` 等策略先跑命中长的 |
+| 状态归谁管 | KVCacheManager 管 block，Scheduler 管请求，之间是明确的接口 | `UnifiedRadixCache` 同时是 KV 索引、前缀匹配器和驱逐器，Scheduler 直接持有它 |
 
 Table: 出发点在今天的结构里留下的三处差异
 
@@ -189,19 +189,19 @@ Table: 出发点在今天的结构里留下的三处差异
 %% 图：两个出发点如何会师，又各自在今天的结构里留下什么痕迹
 flowchart LR
     subgraph V["vLLM 的起点（2023-06）"]
-        V1["问题：KV 显存碎片"] --> V2["PagedAttention：按块分配 + block table"]
+        V1["问题：KV 显存碎片"] --> V2["PagedAttention：按 block 分配 + block table"]
     end
     subgraph S["SGLang 的起点（2023-12）"]
         S1["问题：LM 程序的前缀重复计算"] --> S2["<b>论文的三部分答案</b><br/>• RadixAttention：基数树 + 缓存感知调度<br/>• 压缩 FSM<br/>• 前端 DSL"]
     end
     V2 -->|"V1 默认开 prefix caching"| M["<b>功能面重叠</b><br/>• chunked prefill<br/>• 投机解码<br/>• 结构化输出<br/>• PD 分离<br/>• 多模态"]
     S2 -->|"page_size · 分页 allocator · chunked prefill"| M
-    M --> D1["<b>痕迹 1：复用单位</b><br/>块 vs token 序列"]
-    M --> D2["<b>痕迹 2：调度看命中</b><br/>少算几块 vs 排序依据"]
+    M --> D1["<b>痕迹 1：复用单位</b><br/>block vs token 序列"]
+    M --> D2["<b>痕迹 2：调度看命中</b><br/>少算几个 block vs 排序依据"]
     M --> D3["<b>痕迹 3：状态归属</b><br/>KVCacheManager / Scheduler 分开 vs 基数树一体"]
 ```
 
-出发点为什么到今天还重要？[^q1]因为功能可以补，数据结构很难换。块哈希表与基数树各自决定了命中粒度、驱逐方式、锁定方式和调度器能看到什么，后面四、五两章会逐项看到。
+出发点为什么到今天还重要？[^q1]因为功能可以补，数据结构很难换。block hash 表与基数树各自决定了命中粒度、驱逐方式、锁定方式和调度器能看到什么，后面四、五两章会逐项看到。
 
 ## 三、进程与边界：请求从 HTTP 到 GPU
 
@@ -342,9 +342,9 @@ Table: 一份决策与 N 份相同的决策
 1. **定预算**：`token_budget = max_num_scheduled_tokens`，这一步最多算这么多 token。
 2. **先 `running`**：每个请求推进 1 个 token（投机解码时 `1 + K`）；还没 prefill 完的，推进预算剩下的那段。
 3. **再 `waiting`**：预算有剩，就按 FCFS 或 `priority`（`config/scheduler.py`）取新请求。
-4. **块不够就抢占**：`running` 里有请求分不到块时，弹出尾部的请求（`self.running.pop()`，优先级模式下取优先级最低的），置 `RequestStatus.PREEMPTED` 回 waiting，下次从头重算。为什么选重算不选 swap，见[《KV Cache》](/kv-cache-memory-core.html)。
+4. **block 不够就抢占**：`running` 里有请求分不到 block 时，弹出尾部的请求（`self.running.pop()`，优先级模式下取优先级最低的），置 `RequestStatus.PREEMPTED` 回 waiting，下次从头重算。为什么选重算不选 swap，见[《KV Cache》](/kv-cache-memory-core.html)。
 
-**收新请求时看什么**：整段输入的块放得下（`scheduler_reserve_full_isl`，默认开），就收。以后要生成的输出不算在内。
+**收新请求时看什么**：整段输入的 block 放得下（`scheduler_reserve_full_isl`，默认开），就收。以后要生成的输出不算在内。
 
 > [!NOTE] 预算的默认值随硬件而定
 >
@@ -370,8 +370,8 @@ SGLang 的 `Scheduler.get_next_batch_to_run()` 这样走：
 flowchart TB
     subgraph VL["vLLM Scheduler.schedule()"]
         direction TB
-        VA["token_budget = max_num_scheduled_tokens"] --> VB["<b>遍历 running</b><br/>• 每请求 1 个 token 或剩余 chunk<br/>• 分块失败 → 弹出 running 尾部，PREEMPTED"]
-        VB --> VC["<b>遍历 waiting（fcfs / priority）</b><br/>查 prefix cache → 分块 → 占预算"]
+        VA["token_budget = max_num_scheduled_tokens"] --> VB["<b>遍历 running</b><br/>• 每请求 1 个 token 或剩余 chunk<br/>• 分 block 失败 → 弹出 running 尾部，PREEMPTED"]
+        VB --> VC["<b>遍历 waiting（fcfs / priority）</b><br/>查 prefix cache → 分 block → 占预算"]
         VC --> VD["SchedulerOutput → Executor"]
     end
     subgraph SG["SGLang Scheduler.get_next_batch_to_run()"]
@@ -419,7 +419,7 @@ vLLM 收新请求只看输入放不放得下。SGLang 的 `PrefillAdder`（`mana
 
 **说明**：
 
-- **vLLM 收 16 个**：500 个 token 占 8 块，8192 ÷ 512 = 16。26 个请求一起往下写，KV 迟早不够，到时再抢占。
+- **vLLM 收 16 个**：500 个 token 占 8 个 block，8192 ÷ 512 = 16。26 个请求一起往下写，KV 迟早不够，到时再抢占。
 - **SGLang 收 1 个**：预留 10 × 800 × 0.7 = 5600，剩 8192 − 5600 = 2592，只够一个 1500。
 - **ratio 小了就敢多收**：降到 0.098 时只预留 784，剩 7408，够 4 个。
 
@@ -472,7 +472,7 @@ decode 到一半，KV 不够了，两边都让一部分请求退出来，回 wai
 
 | | vLLM：抢占 | SGLang：撤回（`retract_decode()`，`managers/schedule_batch.py`） |
 |---|---|---|
-| 什么时候发现 | `schedule()` 给某个 running 请求分块，分不到 | 组 decode batch 之前，先检查整批够不够 |
+| 什么时候发现 | `schedule()` 给某个 running 请求分 block，分不到 | 组 decode batch 之前，先检查整批够不够 |
 | 一次退几个 | 弹一个，再试，不够再弹 | 按策略排好序，一次退到够用为止 |
 | 先退谁 | `running` 尾部，即最晚进来的；优先级模式下是优先级最低的 | 默认先退输出短、输入长的；`--retraction-policy priority` 先退优先级低的 |
 | 会不会影响后面收请求 | 不会，下一步仍只看输入放不放得下 | 会，`new_token_ratio` 按实际情况重新估计 |
@@ -528,7 +528,7 @@ slot 和 `req_pool_idx` 都是请求固定的编号，两轮之间不变，所�
 | 队列策略 | `fcfs`、`priority`；`cache_aware_admission_window` 让命中的先进（默认 0，关） | `fcfs`（默认）、`lpm`、`dfs-weight`、`shortest-prefill-first`、`hrrn`、`uniboost`、`lof`、`random`、`routing-key`；优先级是单独的开关 |
 | prefill / decode 混批 | 天然混批（同一预算） | `enable_mixed_chunk`（默认关） |
 | 隔几轮才算 prefill | `prefill_schedule_interval`（默认 1，每步都算） | `prefill_decode_interval`（默认关，个别模型配置例外） |
-| 收新请求的条件 | 整段输入放得下（`scheduler_reserve_full_isl`，默认开）；`watermark` 可以再留一点空块（默认 0） | 输入加未来的输出放得下，松紧由 `schedule_conservativeness` 调 |
+| 收新请求的条件 | 整段输入放得下（`scheduler_reserve_full_isl`，默认开）；`watermark` 可以再留一点空 block（默认 0） | 输入加未来的输出放得下，松紧由 `schedule_conservativeness` 调 |
 | 显存不够 | 抢占（重算） | 撤回（重算） |
 | CPU / GPU 重叠 | `async_scheduling`（无冲突时默认开） | overlap scheduler（默认开） |
 | 异步调度的占位 | 调度器记占位个数，worker 按 slot 取 `last_sampled_tokens` | `input_ids` 留空，forward 入口取 `output_tokens_buf[req_pool_indices]` |
@@ -542,17 +542,17 @@ Table: 调度旋钮对照
 
 这不是谁更先进，是同一个权衡的两种取法。
 
-## 五、KV Cache：块哈希表 vs 基数树
+## 五、KV Cache：block hash 表 vs 基数树
 
-### 1. vLLM：块、哈希链、引用计数
+### 1. vLLM：block、哈希链、引用计数
 
 [《KV Cache》](/kv-cache-memory-core.html)与[《vLLM 整体架构》](/vllm-architecture-overview.html#3-核心数据对象四个域两个-id)讲过这个结构，这里只列对照要用的五点：
 
-- **物理单位是块**：`KVCacheBlock`，默认 64 个 token（`CacheConfig.DEFAULT_BLOCK_SIZE`），每层的 KV tensor 形如 `[num_blocks, block_size, …]`。
+- **物理单位是 block**：`KVCacheBlock`，默认 64 个 token（`CacheConfig.DEFAULT_BLOCK_SIZE`），每层的 KV tensor 形如 `[num_blocks, block_size, …]`。
 - **请求持 block table**（`v1/worker/gpu/block_table.py`），`GPUModelRunner` 把它写成张量交给 attention kernel。
-- **复用靠哈希表**：`BlockPool.cached_block_hash_to_block`（`v1/core/block_pool.py`），哈希 → 块。哈希是一条链，`hash_block_tokens(parent_hash, tokens, extra_keys)`（默认 `sha256`）。同样的 token 接在不同前缀后面，哈希就不同，所以一个块只能被同一前缀链上的请求命中。
-- **分配时就登记**：`allocate_slots()` 给请求分到块之后，能写满的块**当场**登记进哈希表，不等 forward 跑完。所以同一步里排在后面的请求，能命中前面请求刚分到的块。
-- **命中与释放**：`KVCacheManager.get_computed_blocks()` 逐块查哈希表，命中的块 `ref_cnt += 1`。请求结束时 `free()` 减 1，归零的块进空闲队列**尾部**并保留哈希，驱逐时从队列头取，这就是 LRU。
+- **复用靠哈希表**：`BlockPool.cached_block_hash_to_block`（`v1/core/block_pool.py`），哈希 → block。哈希是一条链，`hash_block_tokens(parent_hash, tokens, extra_keys)`（默认 `sha256`）。同样的 token 接在不同前缀后面，哈希就不同，所以一个 block 只能被同一前缀链上的请求命中。
+- **分配时就登记**：`allocate_slots()` 给请求分到 block 之后，能写满的 block**当场**登记进哈希表，不等 forward 跑完。所以同一步里排在后面的请求，能命中前面请求刚分到的 block。
+- **命中与释放**：`KVCacheManager.get_computed_blocks()` 逐个 block 查哈希表，命中的 block `ref_cnt += 1`。请求结束时 `free()` 减 1，归零的 block 进空闲队列**尾部**并保留哈希，驱逐时从队列头取，这就是 LRU。
 
 > [!NOTE] 还没算完就登记，读到的 KV 对吗
 >
@@ -565,7 +565,7 @@ Table: 调度旋钮对照
 SGLang 把同一件事拆成三个对象（`mem_cache/`）：
 
 - **`TokenToKVPool`：KV 真正存放的地方**（`memory_pool.py`）。每层的 KV buffer 形如 `[pool_size, head_num, head_dim]`，以 **token 槽**为物理单位，一个槽放一个 token。
-- **`ReqToTokenPool`：一个请求占了哪些槽**。它是一张 `int32` 矩阵 `req_to_token`，一个在役请求占一行，第 j 列是第 j 个 token 的槽号。作用和 vLLM 的 block table 一样，只是按 token 记，不按块记。
+- **`ReqToTokenPool`：一个请求占了哪些槽**。它是一张 `int32` 矩阵 `req_to_token`，一个在役请求占一行，第 j 列是第 j 个 token 的槽号。作用和 vLLM 的 block table 一样，只是按 token 记，不按 block 记。
 - **`UnifiedRadixCache`：哪些前缀可以复用**（`unified_radix_cache.py`）。它是一棵基数树，节点的 `key` 是一段 token，`value` 是这段 token 的槽号，`lock_ref` 是有几个在役请求正在用它。
 
 前两个对象怎样配合，拿同一个请求第 130 个位置的 KV 来看：
@@ -574,10 +574,10 @@ SGLang 把同一件事拆成三个对象（`mem_cache/`）：
 
 **说明**：
 
-- **vLLM 分两步**：130 // 64 = 2，block table 第 2 格是块 3；130 % 64 = 2，块内偏移 2；物理位置 3 × 64 + 2 = 194。
+- **vLLM 分两步**：130 // 64 = 2，block table 第 2 格是 block 3；130 % 64 = 2，block 内偏移 2；物理位置 3 × 64 + 2 = 194。
 - **SGLang 一步**：第 130 列直接写着槽号 7731。
 - **表的大小差 64 倍**：20000 个 token，block table 要 313 格，`req_to_token` 的一行要用 20000 格。
-- **粒度由此而来**：SGLang 的槽可以一个一个地共用，所以前缀能停在任意一个 token 上；vLLM 的块要整块共用。
+- **粒度由此而来**：SGLang 的槽可以一个一个地共用，所以前缀能停在任意一个 token 上；vLLM 的 block 要整个 block 共用。
 
 > [!NOTE] 三个对象的变体
 >
@@ -603,7 +603,7 @@ SGLang 把同一件事拆成三个对象（`mem_cache/`）：
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 260}}}%%
-%% 图：两种 KV 索引结构：vLLM 以块为单位、哈希链定位、请求持 block table；SGLang 以 token 槽为单位、基数树定位、请求在 req_to_token 矩阵里占一行
+%% 图：两种 KV 索引结构：vLLM 以 block 为单位、哈希链定位、请求持 block table；SGLang 以 token 槽为单位、基数树定位、请求在 req_to_token 矩阵里占一行
 flowchart LR
     subgraph VL["vLLM"]
         direction TB
@@ -625,14 +625,14 @@ flowchart LR
 
 | | vLLM | SGLang |
 |---|---|---|
-| 物理单位 | 块（默认 64 token） | token 槽（`page_size` 默认 1） |
-| 复用索引 | 哈希表：哈希链 → 块 | 基数树：token 段 → 槽号 |
-| 命中粒度 | 整块；部分块需 `cache_partial_block` 一类扩展 | 任意长度（`page_size` > 1 时页对齐） |
-| 命中查找 | 每块一次哈希与查表 | 从根逐节点比对，可能切分节点 |
+| 物理单位 | block（默认 64 token） | token 槽（`page_size` 默认 1） |
+| 复用索引 | 哈希表：哈希链 → block | 基数树：token 段 → 槽号 |
+| 命中粒度 | 整个 block；部分 block 需 `cache_partial_block` 一类扩展 | 任意长度（`page_size` > 1 时页对齐） |
+| 命中查找 | 每个 block 一次哈希与查表 | 从根逐节点比对，可能切分节点 |
 | 在役保护 | `ref_cnt` | `lock_ref` |
 | 驱逐 | 空闲队列头（LRU） | 无锁叶子，默认 LRU，另有 LFU、SLRU 等 6 种 |
-| 调度器能看到什么 | 命中的块数 | 命中长度和树的形状（`lpm` / `dfs-weight`） |
-| 同时到达的新请求互相复用 | 能，同一步就命中（块在分配时登记） | 默认 `fcfs` 不能；`lpm` 等看前缀的策略会互相比对，前 32 个 token 相同的只先跑一个，其余延后一轮 |
+| 调度器能看到什么 | 命中的 block 数 | 命中长度和树的形状（`lpm` / `dfs-weight`） |
+| 同时到达的新请求互相复用 | 能，同一步就命中（block 在分配时登记） | 默认 `fcfs` 不能；`lpm` 等看前缀的策略会互相比对，前 32 个 token 相同的只先跑一个，其余延后一轮 |
 | 多级缓存 | `KVConnector`：自带 CPU 卸载与分层存储，另可接 LMCache、Mooncake 等 | 同一棵树记 host 内存（L2）和外部存储（L3），`mem_cache/storage/` 有 file、Mooncake、HF3FS、NIXL、AIBrix 等 |
 
 Table: KV 管理对照
@@ -645,25 +645,25 @@ r1 是 1000 个 token 的前缀，r2 是同样的前缀加 5 个 token：
 
 **说明**：
 
-- **r2 后到**：vLLM 只认整块，`⌊1000 / 64⌋ = 15` 块，命中 960 个，剩下 45 个要重算。SGLang 命中整段 1000 个，只算 5 个。块越大，尾巴上重算的越多，最多差一块减一个 token，也就是 63 个。
-- **两个同时到达**：vLLM 给 r1 分块时就登记好了，r2 在同一步里就能查到，两个请求一起跑，共算 1045 个。SGLang 默认的 `fcfs` 不看排队请求之间的前缀，两份各算一遍，共 2005 个。换成 `lpm`，它发现 r2 和 r1 开头相同，让 r2 晚一轮，共算 1005 个，代价是 r2 的首 token 晚一轮出来。
+- **r2 后到**：vLLM 只认整个 block，`⌊1000 / 64⌋ = 15` 个 block，命中 960 个，剩下 45 个要重算。SGLang 命中整段 1000 个，只算 5 个。block 越大，尾巴上重算的越多，最多差一个 block 减一个 token，也就是 63 个。
+- **两个同时到达**：vLLM 给 r1 分 block 时就登记好了，r2 在同一步里就能查到，两个请求一起跑，共算 1045 个。SGLang 默认的 `fcfs` 不看排队请求之间的前缀，两份各算一遍，共 2005 个。换成 `lpm`，它发现 r2 和 r1 开头相同，让 r2 晚一轮，共算 1005 个，代价是 r2 的首 token 晚一轮出来。
 
 所以基数树粒度更细，不等于任何时候命中都更多：请求一起涌进来时，还要看调度策略有没有打开。
 
 #### 3.3 各自的代价
 
-块哈希与基数树，谁的前缀命中更「强」？代价是什么？[^q5]
+block hash 与基数树，谁的前缀命中更「强」？代价是什么？[^q5]
 
-| | 块哈希表（vLLM） | 基数树（SGLang） |
+| | block hash 表（vLLM） | 基数树（SGLang） |
 |---|---|---|
-| 强在哪 | 结构简单，查找是 O(块数) 的哈希；块带着哈希，可以直接发给另一个进程或机器 | 命中可以停在任意长度；命中长度和树的形状都能用来排序 |
-| 代价 | 命中按块取整，每个请求最多多算 63 个 token | 匹配、切分、上锁、驱逐都在树上走，前缀越多树越大，而且每个 TP rank 各维护一份（第三章） |
+| 强在哪 | 结构简单，查找是 O(block 数) 的哈希；block 带着哈希，可以直接发给另一个进程或机器 | 命中可以停在任意长度；命中长度和树的形状都能用来排序 |
+| 代价 | 命中按 block 取整，每个请求最多多算 63 个 token | 匹配、切分、上锁、驱逐都在树上走，前缀越多树越大，而且每个 TP rank 各维护一份（第三章） |
 
-Table: 块哈希表与基数树的强项和代价
+Table: block hash 表与基数树的强项和代价
 
 **树的代价在 CPU 上**，SGLang 把树的核心换成 Rust，就是为了压低这份开销。
 
-**块的强项在「出了显存以后」**。[《PD 分离》](/prefill-decode-disaggregation.html)和[《KV 分层与共享》](/tiered-and-shared-kv-cache.html)讲的做法，都建立在「块 + 哈希」这个可以序列化的单位上。SGLang 要把 KV 放到显存之外时，节点上也得额外记 host 侧的槽号（`host_value`）和逐页的哈希（`hash_value`），相当于在树上再长出一套块哈希。
+**block 的强项在「出了显存以后」**。[《PD 分离》](/prefill-decode-disaggregation.html)和[《KV 分层与共享》](/tiered-and-shared-kv-cache.html)讲的做法，都建立在「block + 哈希」这个可以序列化的单位上。SGLang 要把 KV 放到显存之外时，节点上也得额外记 host 侧的槽号（`host_value`）和逐页的哈希（`hash_value`），相当于在树上再长出一套 block hash。
 
 ## 六、GPU 执行
 
@@ -740,7 +740,7 @@ Table: SGLang 的 CUDA Graph backend
 | 跨步状态 | `RequestState` 每个请求一个 slot，增量更新 | `ScheduleBatch` 持久化（`running_batch`）、`req_to_token` 按请求行更新 |
 | attention backend | `Platform` 选一个，prefill / decode 在 backend 内分路 | 启动参数解析时按显卡型号选；prefill / decode 可分别指定 |
 | CUDA Graph | `FULL_AND_PIECEWISE`，依赖 `torch.compile` 分段 | decode / prefill 分别配置，`full` / `breakable` / `disabled` |
-| 显存预算 | `gpu_memory_utilization` 不设时：CUDA / ROCm 上通常取 1.0，录完 CUDA Graph 再按实际剩余显存定 KV 池大小；不能这样做时取 0.92，先 profile 再定块数 | `mem_fraction_static` 由 `chunked_prefill_size` 与 graph `max_bs` 反推，再定 KV 池大小 |
+| 显存预算 | `gpu_memory_utilization` 不设时：CUDA / ROCm 上通常取 1.0，录完 CUDA Graph 再按实际剩余显存定 KV 池大小；不能这样做时取 0.92，先 profile 再定 block 数 | `mem_fraction_static` 由 `chunked_prefill_size` 与 graph `max_bs` 反推，再定 KV 池大小 |
 | 采样 backend | 内置 sampler（FlashInfer 可选用于部分算子） | `sampling_backend`：有 FlashInfer 时默认 `flashinfer`，否则 `pytorch` |
 
 Table: GPU 执行层对照
@@ -928,18 +928,18 @@ Table: PD 分离对照
 | | vLLM | SGLang |
 |---|---|---|
 | 挂在哪 | `KVConnector` 上，和 PD 分离是同一个抽象 | 基数树上，`--enable-hierarchical-cache` 打开 |
-| CPU 内存 | `offloading_connector.py` 把块卸到 CPU | L2：`UnifiedRadixCache` 的节点多记一份 host 内存的槽号 |
+| CPU 内存 | `offloading_connector.py` 把 block 卸到 CPU | L2：`UnifiedRadixCache` 的节点多记一份 host 内存的槽号 |
 | 再往外 | `v1/kv_offload/tiering/` 接文件系统、对象存储等；LMCache、Mooncake、HF3FS 等第三方实现也从 connector 接入 | L3：`mem_cache/storage/` 下的 `file`、`mooncake_store`、`hf3fs`、`nixl`、`aibrix_kvcache`、`eic` 等 |
 
 Table: 多级缓存挂在哪里
 
 能力差不多，数据结构不同。一段 192 个 token 的前缀，后 128 个已经被挤出显存、CPU 里还有副本，取回时两边各改这些字段：
 
-![192 个 token 的前缀从 CPU 取回显存：vLLM 在块哈希表里登记新块，SGLang 填上树节点的 value](/img/in-post/vllm-vs-sglang-hierarchical-cache-fields.svg)
+![192 个 token 的前缀从 CPU 取回显存：vLLM 在 block hash 表里登记新 block，SGLang 填上树节点的 value](/img/in-post/vllm-vs-sglang-hierarchical-cache-fields.svg)
 
 **说明**：
 
-- **vLLM 是两张独立的表**，靠同一个块哈希对上。显存那张由 KVCacheManager 管，CPU 那张由 connector 管，所以换一个 connector，显存那边不用改。
+- **vLLM 是两张独立的表**，靠同一个 block hash 对上。显存那张由 KVCacheManager 管，CPU 那张由 connector 管，所以换一个 connector，显存那边不用改。
 - **SGLang 是同一个节点上的两个字段**。匹配一次就知道哪段在显存、哪段在 CPU，不用再查第二张表；代价是每加一层存储，都要改树节点。
 
 > [!NOTE] SGLang 什么时候预取、什么时候写回
@@ -1010,7 +1010,7 @@ Table: 入口与生态对照
 | 变量 | 两边差在哪 | 对结果的影响 |
 |---|---|---|
 | 调度的默认值 | 一轮的 token 上限各按自己的显存档位定；SGLang 还会给未来的输出预留 KV，开不开 `ignore_eos` 预留的算法又不同（第四章） | 同一并发下，两边的 batch 形状不一样 |
-| prefix cache 的命中 | 64 个 token 一块 vs 单个 token；同时到达的请求能不能互相命中（第五章） | 第五章的例子里，要算的 token 数可以差一倍 |
+| prefix cache 的命中 | 64 个 token 一个 block vs 单个 token；同时到达的请求能不能互相命中（第五章） | 第五章的例子里，要算的 token 数可以差一倍 |
 | attention backend | 默认值不一定相同：H100 上两边都是 FlashAttention 3；A100 上 vLLM 是 FlashAttention 2，SGLang 是 FlashInfer。都可以手动换（第六章） | backend 不同时，比的可能是 kernel，不是引擎 |
 | 给 KV 池留多少显存 | `gpu_memory_utilization` vs `mem_fraction_static`；CUDA Graph 录了哪些 batch size（第六章） | 最大并发不同 |
 | overlap / async 开没开 | 都默认开，但有例外（第四章） | GPU 有没有在等 CPU |
@@ -1059,7 +1059,7 @@ Table: 按工作负载的选择倾向
 
 ### 3. 一句话概括两者的差别
 
-如果只记一句话，vLLM 和 SGLang 的差别是什么？[^q10]**vLLM 是「一个调度器 + 块」，SGLang 是「N 个相同的调度器 + 树」。**
+如果只记一句话，vLLM 和 SGLang 的差别是什么？[^q10]**vLLM 是「一个调度器 + block」，SGLang 是「N 个相同的调度器 + 树」。**
 
 - **vLLM** 把状态做成可以序列化、可以跨进程与跨机器传递的单位。
 - **SGLang** 把状态做成调度器可以直接看见、直接利用的结构。
@@ -1072,12 +1072,12 @@ Table: 按工作负载的选择倾向
 
 | 维度 | vLLM v0.35.0 | SGLang v1.0.1 | 差异的来源 |
 |---|---|---|---|
-| 出发点 | PagedAttention：KV 显存碎片 → 块 | RadixAttention：LM 程序的前缀复用 → 树 | 出发点 |
+| 出发点 | PagedAttention：KV 显存碎片 → block | RadixAttention：LM 程序的前缀复用 → 树 | 出发点 |
 | 调度器份数 | 1 份（EngineCore 进程） | 每个 TP / PP rank 1 份（各 Scheduler 进程） | 出发点 |
 | 调度与执行的关系 | 跨进程：`SchedulerOutput` 经共享内存队列发给 `WorkerProc` | 同进程：`ScheduleBatch` → `TpModelWorker` → `ModelRunner` | 调度器份数的推论 |
 | 调度主循环 | 一个 token 预算，running 先、waiting 后，无 prefill / decode 阶段 | 先组 prefill batch，否则 decode；`PrefillAdder` 收请求时预留未来的 KV | 出发点 |
 | 显存不够时 | 抢占：弹出 `running` 尾部请求，置 `PREEMPTED` 回 waiting 重算 | 撤回：`retract_decode()` 按策略挑请求回 waiting，并重新估计 `new_token_ratio` | 调度主循环的推论 |
-| KV 复用结构 | 块哈希表 `BlockPool.cached_block_hash_to_block`，块粒度（默认 64 token），`ref_cnt` 保护 | 基数树 `UnifiedRadixCache`，token 粒度（`page_size` 默认 1，可按页对齐），`lock_ref` 保护 | 出发点 |
+| KV 复用结构 | block hash 表 `BlockPool.cached_block_hash_to_block`，block 粒度（默认 64 token），`ref_cnt` 保护 | 基数树 `UnifiedRadixCache`，token 粒度（`page_size` 默认 1，可按页对齐），`lock_ref` 保护 | 出发点 |
 | KV 物理布局 | 每层 `[num_blocks, block_size, …]`，请求持 block table | 每层 `[pool_size, …]` 的 token 槽；`req_to_token` 矩阵记每请求每 token 的槽号 | 出发点 |
 | CPU / GPU 重叠 | `async_scheduling`：无冲突选项时默认开 | overlap scheduler：默认开（`FutureMap` 按 `req_pool_idx` 中转上一轮的 token） | 已基本趋同 |
 | attention backend | `Platform` 选一个 | 按显卡型号选；prefill / decode 可分别指定 | 调度主循环的推论 |
@@ -1094,7 +1094,7 @@ Table: 两套系统的一句话对照
 ### 2. 三类来源要分开看
 
 
-- **出发点**决定的差异（块 vs 树、一份 vs N 份调度器、有没有 prefill / decode 阶段）短期不会变，选型时最该看它们是否匹配你的工作负载。
+- **出发点**决定的差异（block vs 树、一份 vs N 份调度器、有没有 prefill / decode 阶段）短期不会变，选型时最该看它们是否匹配你的工作负载。
 - **定位**决定的差异（执行层 vs 带编排）会随两边的生态演化，但方向已经明确。
 - **时间差**决定的差异（谁先支持了某个模型、某种投机方法、某个硬件）最容易被下一个版本抹平，不值得作为长期选型依据。
 
@@ -1108,7 +1108,7 @@ Table: 两套系统的一句话对照
 | vLLM 的模型清单更长（287 对 216 个文件） | 各 291 个 | 时间差 |
 | vLLM 的部分投机方法会关闭异步调度 | 不再关闭 | 时间差 |
 | 上一轮的 token 怎样交给下一轮：vLLM 按 batch 位置，SGLang 按请求的行号 | 都按请求固定的编号 | 时间差 |
-| 块 vs 树、一份 vs N 份调度器、单一预算 vs 先 prefill 后 decode | 都没有变；块从 16 改成 64，粒度的差别反而更大 | 出发点 |
+| block vs 树、一份 vs N 份调度器、单一预算 vs 先 prefill 后 decode | 都没有变；block 从 16 改成 64，粒度的差别反而更大 | 出发点 |
 | 网关在不在仓库里 | 没有变，SGLang 重写了网关，仍放在仓库里 | 定位 |
 
 Table: 四个月里哪些差异消失了，哪些还在
@@ -1129,7 +1129,7 @@ Table: 四个月里哪些差异消失了，哪些还在
 
    <details markdown="1"><summary>答案</summary>
 
-   先后到达：vLLM 块粒度（64 token），命中 ⌊1000 / 64⌋ = 15 个整块即 960 个 token，剩余 40 + 5 = 45 个重算；SGLang token 粒度（`page_size` = 1），命中 1000 个，只算 5 个，`page_size` > 1 时也按页对齐取整。同时到达：vLLM 的块在分配时就登记，第二个请求在同一步里就命中 960 个；SGLang 默认 `fcfs` 不比对排队请求之间的前缀，两个都从头算；选了 `lpm` 等看前缀的策略，才会把第二个请求延后一轮，让它命中 1000 个。
+   先后到达：vLLM block 粒度（64 token），命中 ⌊1000 / 64⌋ = 15 个完整 block 即 960 个 token，剩余 40 + 5 = 45 个重算；SGLang token 粒度（`page_size` = 1），命中 1000 个，只算 5 个，`page_size` > 1 时也按页对齐取整。同时到达：vLLM 的 block 在分配时就登记，第二个请求在同一步里就命中 960 个；SGLang 默认 `fcfs` 不比对排队请求之间的前缀，两个都从头算；选了 `lpm` 等看前缀的策略，才会把第二个请求延后一轮，让它命中 1000 个。
 
    </details>
 
@@ -1157,14 +1157,14 @@ Table: 四个月里哪些差异消失了，哪些还在
 
    </details>
 
-[^q0]: 主要有五处结构性选择不同：（1）**进程与边界**——vLLM 一个调度器、N 个被动 worker、`SchedulerOutput` 跨进程；SGLang 每个 rank 一份相同的调度器、与 runner 同进程（第三章）；（2）**调度**——vLLM 单一 token 预算、无 prefill / decode 阶段、事后逐个抢占；SGLang 先 prefill 后 decode、`PrefillAdder` 收请求时预留未来的 KV、批量撤回带反馈（第四章）；（3）**KV**——块哈希表与 `ref_cnt` vs 基数树与 `lock_ref`（第五章）；（4）**执行**——backend 由 `Platform` 选一个 vs prefill / decode 可分别指定，CUDA Graph 一套配置 vs 两套（第六章）；（5）**PD 与网关**——`KVConnector` + 外部 proxy vs `disaggregation/` + 同仓库的 Rust 网关（第八、十章）。来源分三类：出发点（PagedAttention 的块 vs RadixAttention 的树）、定位（执行层 vs 带编排）、时间差（第十二章）。显出差别的工作负载：前缀共享度高的多轮 / agent 偏向 SGLang（记得打开看前缀的调度策略），已有外部编排的偏向 vLLM，大规模 MoE 两边都可达但 SGLang 集成度更高，异构硬件看芯片在哪边有现成支持（第十一章）。
-[^q1]: 因为功能可以补、数据结构很难换。块哈希表决定了 vLLM 的命中粒度是整块、在役保护是 `ref_cnt`、驱逐是空闲队列 LRU、调度器只能看到"命中几块"、块可以带着哈希被序列化到另一个进程或机器；基数树决定了 SGLang 的命中粒度是 token、保护是 `lock_ref`、驱逐是无锁叶子按策略、调度器能看到命中长度与树的形状并据此排序（`lpm` / `dfs-weight`，要自己选）、多级缓存要在节点上再长出 `host_value` 与 `hash_value`。两边后来补的功能（vLLM 的 prefix caching、SGLang 的 `page_size`）都是在各自的结构上加的，没有换掉结构。
+[^q0]: 主要有五处结构性选择不同：（1）**进程与边界**——vLLM 一个调度器、N 个被动 worker、`SchedulerOutput` 跨进程；SGLang 每个 rank 一份相同的调度器、与 runner 同进程（第三章）；（2）**调度**——vLLM 单一 token 预算、无 prefill / decode 阶段、事后逐个抢占；SGLang 先 prefill 后 decode、`PrefillAdder` 收请求时预留未来的 KV、批量撤回带反馈（第四章）；（3）**KV**——block hash 表与 `ref_cnt` vs 基数树与 `lock_ref`（第五章）；（4）**执行**——backend 由 `Platform` 选一个 vs prefill / decode 可分别指定，CUDA Graph 一套配置 vs 两套（第六章）；（5）**PD 与网关**——`KVConnector` + 外部 proxy vs `disaggregation/` + 同仓库的 Rust 网关（第八、十章）。来源分三类：出发点（PagedAttention 的 block vs RadixAttention 的树）、定位（执行层 vs 带编排）、时间差（第十二章）。显出差别的工作负载：前缀共享度高的多轮 / agent 偏向 SGLang（记得打开看前缀的调度策略），已有外部编排的偏向 vLLM，大规模 MoE 两边都可达但 SGLang 集成度更高，异构硬件看芯片在哪边有现成支持（第十一章）。
+[^q1]: 因为功能可以补、数据结构很难换。block hash 表决定了 vLLM 的命中粒度是整个 block、在役保护是 `ref_cnt`、驱逐是空闲队列 LRU、调度器只能看到"命中几个 block"、block 可以带着哈希被序列化到另一个进程或机器；基数树决定了 SGLang 的命中粒度是 token、保护是 `lock_ref`、驱逐是无锁叶子按策略、调度器能看到命中长度与树的形状并据此排序（`lpm` / `dfs-weight`，要自己选）、多级缓存要在节点上再长出 `host_value` 与 `hash_value`。两边后来补的功能（vLLM 的 prefix caching、SGLang 的 `page_size`）都是在各自的结构上加的，没有换掉结构。
 [^q2]: 为了让 Scheduler 与 ModelRunner 之间没有进程边界。代价是所有 rank 必须看到完全相同的输入（`RequestReceiver` 先广播请求再调度）、调度逻辑必须是确定性的（不能依赖本地时间、随机数或本地显存余量）、每个 rank 都花一份 CPU 做同样的决策并各维护一棵基数树。好处是 `ScheduleBatch` 直接变成 `ForwardBatch`、不用序列化和翻译，CPU 侧准备工作能与上一轮 GPU 执行紧密重叠（overlap scheduler 的 `FutureMap` 建立在这上面），DP attention 时每个 attention 组自带调度器也顺理成章。vLLM 反过来：只算一次、worker 完全被动、调度器不必关心确定性，代价是 `SchedulerOutput` 的序列化与 worker 侧的翻译层。
-[^q3]: 时机、粒度、记忆三点不同。vLLM 的抢占是**事后**的——`schedule()` 给某个 running 请求分块失败那一刻触发；**逐个**的——每次弹出 `running` 尾部一个请求，再试；**无记忆**的——下一轮收新请求仍只看整段输入放不放得下。SGLang 的撤回是**事前**的——组 decode batch 前 `check_decode_mem()` 整体检查；**批量**的——`retract_decode()` 按策略排序后一次撤到够用为止，剩最后一个仍不够时 abort；**带反馈**的——撤回后 `new_token_ratio` 按实际已生成量重新估计，通常会升高，接下来 `PrefillAdder` 收新请求更保守。两边被踢出的请求都回 waiting 重算，还在 KV cache 里的前缀仍可被命中。
+[^q3]: 时机、粒度、记忆三点不同。vLLM 的抢占是**事后**的——`schedule()` 给某个 running 请求分 block 失败那一刻触发；**逐个**的——每次弹出 `running` 尾部一个请求，再试；**无记忆**的——下一轮收新请求仍只看整段输入放不放得下。SGLang 的撤回是**事前**的——组 decode batch 前 `check_decode_mem()` 整体检查；**批量**的——`retract_decode()` 按策略排序后一次撤到够用为止，剩最后一个仍不够时 abort；**带反馈**的——撤回后 `new_token_ratio` 按实际已生成量重新估计，通常会升高，接下来 `PrefillAdder` 收新请求更保守。两边被踢出的请求都回 waiting 重算，还在 KV cache 里的前缀仍可被命中。
 [^q4]: 看一轮 batch 有没有"模式"。vLLM 的 `SchedulerOutput` 里每个请求只有"这一轮推进多少 token"，prefill 的 chunk 与 decode 的 1 token 在同一个 `token_budget` 里相加、混在同一个 forward 里，kernel 按每个请求的形态自己分路。SGLang 的 `ScheduleBatch` 有 `forward_mode`（`EXTEND` / `DECODE` 等），`get_next_batch_to_run()` 先尝试组 prefill batch、组不出才组 decode batch，两种 batch 走不同的 attention 路径与 CUDA Graph 配置，混批要显式打开 `enable_mixed_chunk`。前者预算模型简单，主要靠一个旋钮，后者 prefill 与 decode 可以各选最优的 kernel 与 graph 策略但多一组开关。
-[^q5]: 粒度上基数树更细：可以在任意长度命中（`page_size` > 1 时页对齐），命中长度与树形可以作为调度排序依据（`lpm` / `dfs-weight`），匹配一半的节点可以当场切分。1000 个 token 的前缀，SGLang 命中 1000 个，vLLM 命中 15 块 960 个。但同时到达的请求要另看：vLLM 的块在分配时就登记，同一步就能互相命中；SGLang 默认 `fcfs` 不能，要选看前缀的策略。代价：树的匹配、切分、锁、驱逐都在 CPU 上做（核心默认用 Rust 实现），前缀越多树越大，每个 TP rank 各维护一份。块哈希表按块取整、调度器只看到命中块数，但查找是 O(块数) 的哈希与查表，块带着哈希可以直接序列化给 `KVConnector`，PD 分离与分布式 KV 建立在这个可传递的单位上；SGLang 做多级缓存时要在树节点上再加 `host_value` 与 `hash_value`。详见[第五章](#五kv-cache块哈希表-vs-基数树)。
+[^q5]: 粒度上基数树更细：可以在任意长度命中（`page_size` > 1 时页对齐），命中长度与树形可以作为调度排序依据（`lpm` / `dfs-weight`），匹配一半的节点可以当场切分。1000 个 token 的前缀，SGLang 命中 1000 个，vLLM 命中 15 个 block（960 个）。但同时到达的请求要另看：vLLM 的 block 在分配时就登记，同一步就能互相命中；SGLang 默认 `fcfs` 不能，要选看前缀的策略。代价：树的匹配、切分、锁、驱逐都在 CPU 上做（核心默认用 Rust 实现），前缀越多树越大，每个 TP rank 各维护一份。block hash 表按 block 取整、调度器只看到命中 block 数，但查找是 O(block 数) 的哈希与查表，block 带着哈希可以直接序列化给 `KVConnector`，PD 分离与分布式 KV 建立在这个可传递的单位上；SGLang 做多级缓存时要在树节点上再加 `host_value` 与 `hash_value`。详见[第五章](#五kv-cacheblock-hash-表-vs-基数树)。
 [^q6]: 因为"有没有阶段"这个选择在调度层与执行层各出现一次。SGLang 的 batch 自带 `forward_mode`，EXTEND 与 DECODE 是两种 batch，各走各的 kernel 与 CUDA Graph 配置（`cuda_graph_config.prefill` / `.decode`）是顺理成章的，所以 `--prefill-attention-backend` 与 `--decode-attention-backend` 可以不同；vLLM 的 batch 没有模式，一个 forward 里 prefill chunk 与 decode token 混在一起，只能由 `Platform` 选一个 backend、backend 内部按每个请求的形态分路（MLA backend 内部的 prefill / decode 两条路径就是这样），CUDA Graph 也只能用 `FULL_AND_PIECEWISE` 这种按 batch 形态自动选整图或分段图的方式。
 [^q7]: 因为 SGLang 的 DP attention 不是再起几份引擎，而是对同一组 TP rank 的再划分：`attn_tp_size = tp_size / attn_dp_size / attn_cp_size`，所以 `tp_size` 必须能被整除；两者相等（每组 1 张卡）只是常见取法，不是要求。attention 层按组复制，FFN / MoE 层仍由整个 TP 组一起算，FFN 前要 gather、算完再 scatter 回各组。每个 rank 本来就有一份 Scheduler，分组后同组的做相同决策，不同组各排各的。vLLM 用多个独立的 EngineCore 实现 DP，各自有自己的 TP 组，DP 组之间只在 MoE 的 all-to-all 相遇，所以 `data_parallel_size` 与 `tensor_parallel_size` 是独立的两个数。详见[第七章第 2 节](#2-分叉deepseek-带来的那一组)。
 [^q8]: vLLM 留给外部，SGLang 内置在 P、D 之间。vLLM 的 P 实例只知道自己的 KV 发没发完（`get_finished`）、D 实例只知道收没收到（`WAITING_FOR_REMOTE_KVS`），是否放行新请求由 proxy 看两边指标决定，仓库只给示例 proxy。SGLang 默认（`early`）让 P 侧请求先在 Bootstrap Queue 里与 D 握手、等 D 在 PreallocQueue 里**预分配到 KV** 才能进 Waiting Queue 被 `PrefillAdder` 准入，所以 D 满的后果是请求停在 bootstrap 阶段、不占 P 的 KV 池；设成 `prefill_complete` 则是 P 先算完，D 再分配，D 满时 KV 留在 P 上等。P / D 由 `sgl-router` 选出，用 `bootstrap_room` 配对。差别来自定位：vLLM 做被编排的执行层，SGLang 把编排的一部分收进仓库。
 [^q9]: 主要机制已经一样：两边都编译语法，采样前用 bitmask 屏蔽不合法的 token，默认都先用 xgrammar，也都能做到思考段不约束、答案段才约束。论文里的 jump-forward（下一段只有一条路径时直接追加多个 token）从 SGLang v1.0.0 起去掉了。剩下的差别是后端清单和默认的回退顺序，属于时间差，不值得写进选型结论。详见[第九章](#九解码的扩展)。
-[^q10]: **vLLM 是"一个调度器 + 块"，SGLang 是"N 个相同的调度器 + 树"。** 前者把状态做成可以序列化、可以跨进程与跨机器传递的单位——`SchedulerOutput` 跨进程、块带哈希走 `KVConnector`、实例被外部编排；后者把状态做成调度器直接看见、直接利用的结构——基数树决定排序、`lock_ref` 保护在役前缀、调度与执行同进程、多级缓存也长在这棵树上。prefill / decode 有无阶段、抢占还是撤回、attention 的 DP 是再划分还是多起几份，大多是这句话的推论。
+[^q10]: **vLLM 是"一个调度器 + block"，SGLang 是"N 个相同的调度器 + 树"。** 前者把状态做成可以序列化、可以跨进程与跨机器传递的单位——`SchedulerOutput` 跨进程、block 带哈希走 `KVConnector`、实例被外部编排；后者把状态做成调度器直接看见、直接利用的结构——基数树决定排序、`lock_ref` 保护在役前缀、调度与执行同进程、多级缓存也长在这棵树上。prefill / decode 有无阶段、抢占还是撤回、attention 的 DP 是再划分还是多起几份，大多是这句话的推论。
