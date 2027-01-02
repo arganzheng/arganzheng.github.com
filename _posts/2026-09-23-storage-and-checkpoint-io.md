@@ -277,8 +277,8 @@ PyTorch 的 Distributed Checkpoint（DCP）让**每个 rank 只写自己持有�
 
 ![同步与异步 checkpoint 的时间线](/img/in-post/storage-and-checkpoint-io-sync-async-timeline.svg)
 
-> [!NOTE] `dcp.async_save` 默认不用 pinned 内存
-> PyTorch v2.16.0 里，不传 `async_stager` 时，stage 用的是普通主机内存，而且拷完才返回。要用 pinned 内存，或者让拷贝也在后台进行，得自己传：
+> [!NOTE] 异步保存默认不用 pinned 内存
+> PyTorch v2.16.0 的 `dcp.async_save`，不传 `async_stager` 时，stage 用的是普通主机内存，而且拷完才返回。要用 pinned 内存，或者让拷贝也在后台进行，得自己传：
 >
 > ```python title='打开 pinned 内存与异步 stage'
 > from torch.distributed.checkpoint.staging import DefaultStager, StagingOptions
