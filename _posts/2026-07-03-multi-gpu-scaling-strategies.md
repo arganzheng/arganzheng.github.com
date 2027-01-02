@@ -63,7 +63,7 @@ flowchart TB
 - **切哪一维**：四种切法对应四种「太大」，不能互相替代，实际部署常常同时用两三种。
   - TP（Tensor Parallelism，[第三章](#三tp-tensor-parallelism每一层都切开)）
   - PP（Pipeline Parallelism，[第四章](#四pp-pipeline-parallelism按层分成-stage)）
-  - EP（Expert Parallelism，[第五章](#五ep-expert-parallelism把-expert-分到各张卡)）：只用在 MoE 模型上。除了装下权重，它还让每张卡每一步少读权重；它把 Expert 重新分到已有的卡上，不像 TP、PP 那样让总卡数翻倍
+  - EP（Expert Parallelism，[第五章](#五ep-expert-parallelism把-expert-分到各张卡)）：只用在 MoE 模型上，这种模型把一层的 FFN 换成很多个小的 FFN（Expert），每个 Token 只用其中几个，见[第五章第 1 节](#1-moe-的一层在算什么)。除了装下权重，它还让每张卡每一步少读权重；它把 Expert 重新分到已有的卡上，不像 TP、PP 那样让总卡数翻倍
   - CP（Context Parallelism，[第六章](#六cp-context-parallelism长上下文按-token-切)）
 - **DP：整个模型复制一份**（[第二章](#二dp-data-parallelism复制整份模型)）：DP（Data Parallelism）和其余四种不是一类。它的前提就是一组卡已经装得下，所以叠加时总在最外层。
 - **通信的位置与频率**（[TP](#6-每步要传多少)、[PP](#2-一个请求怎样走过各个-stage)、[EP](#2-ep-的五个阶段)、[CP](#2-按-token-切以后缺什么)）：TP 是每层两次，PP 是每个 Stage 边界一次。Llama-3-70B 有 80 层，TP 每步要做 160 次 All-Reduce，PP 分 4 个 Stage 只传 3 次。频率差这么多，直接决定了哪种切法可以跨机器。
@@ -570,6 +570,13 @@ graph LR
 
 ## 五、EP (Expert Parallelism)：把 Expert 分到各张卡
 
+> [!NOTE] MoE 和 EP 分别在哪里讲
+>
+> MoE 是模型结构，EP 是把这种模型放到多张卡上的办法。本章第 1 节只讲理解 EP 要用到的 MoE 知识，更细的内容在另外两篇：
+>
+> - **MoE 本身**：路由怎样打分、共享专家、参数量怎么算、训练时怎样均衡负载，见[《MoE 的路由、激活参数量与通信形态》](/moe-compute-and-communication.html)。
+> - **跨卡通信**：All-to-All 怎样实现、DeepEP 为什么快，见[《MoE 的通信》](/moe-communication-all-to-all-deepep-and-gpu-initiated.html)。
+
 ### 1. MoE 的一层在算什么
 
 #### 1.1 每个 Token 只用几个 Expert
@@ -582,8 +589,9 @@ $$
 
 - **Router** 是一个小的线性层：用这个 Token 的 `hidden_states` 给每个 Expert 打一个分，取最高的 K 个，分数归一化以后就是路由权重。
 - **每个 Expert** 的结构和普通 MLP 一样：Gate / Up Projection、SiLU、Down Projection，只是中间维度小得多。
+- **共享专家**（Shared Expert）不经过 Router，每个 Token 都要算，输出直接加到上面的结果里。不是每个模型都有：DeepSeek-V3 每层在 256 个 Expert 之外另有 1 个，Mixtral 没有。它每一步都要用，最简单的放法是每张卡各存一份，不参与跨卡交换。下文说的 Expert 都指要经过 Router 选的那些。
 
-打分的公式和一个 Expert 的完整计算见[《MoE 的路由、专家并行与负载均衡》](/moe-compute-and-communication.html#2-moe-层的结构)。
+打分的公式和一个 Expert 的完整计算见[《MoE 的路由、激活参数量与通信形态》](/moe-compute-and-communication.html#2-moe-层的结构)。
 
 #### 1.2 MoE 省的是计算，存放和读取没有省
 
@@ -595,7 +603,7 @@ MoE 是模型结构，和用几张卡无关。它让总参数可以做得很大�
 
 - **横着看一行，是一个 Token 的计算**：8 个 Expert 只算 2 个。这是 MoE 带来的，放在一张卡上也一样。
 - **竖着看一列，是一个 Expert 的权重**：只要有一个 Token 选了它，这一步就要把它从显存里读出来。4 个 Token 已经用到了 8 个里的 6 个。
-- **放到 DeepSeek-V3 上**：假设 Token 选 Expert 是均匀的，32 个 Token 平均用到 256 个里的约 163 个，这一步要读约 434 GB 权重（FP8）；128 个 Token 时用到 98%。推导见[《MoE 的路由、专家并行与负载均衡》](/moe-compute-and-communication.html#1-期望激活专家数的推导)。
+- **放到 DeepSeek-V3 上**：假设 Token 选 Expert 是均匀的，32 个 Token 平均用到 256 个里的约 163 个，这一步要读约 434 GB 权重（FP8）；128 个 Token 时用到 98%。推导见[《MoE 的路由、激活参数量与通信形态》](/moe-compute-and-communication.html#1-期望激活专家数的推导)。
 
 所以 MoE 留下两个问题：全部权重约 671 GB，一台 8 卡 H100 放不下；decode 的时间主要花在读权重上，而每一步几乎要把所有 Expert 读一遍。
 
@@ -661,7 +669,7 @@ Table: 四个 Token 在两张卡上的部分和与最终结果
 3. **一次 kernel**。kernel 拿着 `offset`，知道哪几行乘哪个 Expert 的权重。两组行数不同也没关系。
 4. **加回去**。每行乘上自己的路由权重，同一个 Token 的几行相加。
 
-Grouped GEMM 省的是一次次启动的开销，省不掉另一个问题：**每个 Expert 分到的 Token 太少时，GPU 填不满**。GPU 一次按 128 行左右的小块来算，某个 Expert 只收到 1 个 Token，这一块也要占满一次。decode 时尤其明显，要靠更多的并发来填，见[《MoE 的路由、专家并行与负载均衡》](/moe-compute-and-communication.html#2-为什么-moe-的-gemm-天然低效)。
+Grouped GEMM 省的是一次次启动的开销，省不掉另一个问题：**每个 Expert 分到的 Token 太少时，GPU 填不满**。GPU 一次按 128 行左右的小块来算，某个 Expert 只收到 1 个 Token，这一块也要占满一次。decode 时尤其明显，要靠更多的并发来填，见[《MoE 的路由、激活参数量与通信形态》](/moe-compute-and-communication.html#2-为什么-moe-的-gemm-天然低效)。
 
 > [!NOTE] Fused MoE：分组、计算、加权放进一个 kernel
 >
@@ -812,7 +820,7 @@ vLLM 的办法叫 EPLB（Expert Parallelism Load Balancer），用 `--enable-epl
 
 代价是多占一些显存，重排时还要搬权重。
 
-训练时还有别的手段：用 Capacity Factor 给每个 Expert 设容量上限、超出的 Token 直接丢掉，或者加一项 load balancing loss 逼着 Router 平均分配。推理时不能丢 Token，丢了输出就变了。训练侧的做法见[《MoE 的路由、专家并行与负载均衡》](/moe-compute-and-communication.html#七负载均衡)。
+训练时还有别的手段：用 Capacity Factor 给每个 Expert 设容量上限、超出的 Token 直接丢掉，或者加一项 load balancing loss 逼着 Router 平均分配。推理时不能丢 Token，丢了输出就变了。训练侧的做法见[《MoE 的路由、激活参数量与通信形态》](/moe-compute-and-communication.html#七负载均衡)。
 
 ## 六、CP (Context Parallelism)：长上下文按 token 切
 

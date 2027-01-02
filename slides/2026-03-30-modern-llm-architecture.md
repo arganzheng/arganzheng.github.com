@@ -459,7 +459,7 @@ flowchart LR
 ### 部署为什么难：EP 与 all-to-all
 
 - 出路是专家并行（EP32 每卡约 37 GB、EP320 每卡 19.6 GB，简化模型），代价：
-  - 每层**两次 all-to-all**：每 token 每层 168 KiB（= 8 × 7168 × 3 字节：dispatch FP8 56 KiB + combine BF16 112 KiB），是 TP-8 all-reduce 的 6.7 倍；4096 token 的 prompt 58 层共 38 GiB
+  - 每层**两次 all-to-all**：每 token 每层 168 KiB（= 8 × 7168 × 3 字节：dispatch FP8 56 KiB + combine BF16 112 KiB），是 TP-8 all-reduce 的 6.9 倍；4096 token 的 prompt 58 层共 38 GiB
   - 每专家 GEMM 只有 $$Tk/E$$ 行，强度比 dense 低 E/k = 32 倍，过 ridge 需一层里约 9600 个 token
   - 最慢的卡决定全层时间 → 节点受限路由（每 token 最多 4 个节点）、aux-loss-free 均衡、冗余专家
 - TP-8 不行：把 2048 宽的专家切成 256 列太瘦，且不减少每卡读的专家数

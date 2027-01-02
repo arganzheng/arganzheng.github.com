@@ -676,11 +676,11 @@ Table: TP 与 EP 两种切法的对比
 
 $$2 \cdot \frac{n-1}{n} \cdot B \cdot d \cdot \text{bytes/elem}$$
 
-DeepSeek-V3 的 $$d = 7168$$、BF16、$$n = 8$$：每 token 每层 $$2 \times 7/8 \times 7168 \times 2 = 25$$ KiB。这个数与 dense FFN 的 TP 通信完全相同，**与 $$k$$、$$E$$ 都无关**。
+DeepSeek-V3 的 $$d = 7168$$、BF16、$$n = 8$$：每 token 每层 $$2 \times 7/8 \times 7168 \times 2 = 24.5$$ KiB。这个数与 dense FFN 的 TP 通信完全相同，**与 $$k$$、$$E$$ 都无关**。
 
 **专家并行（EP）** 按专家切，通信是上一节的 168 KiB 每 token 每层，**与 $$k$$ 成正比，与 $$E$$ 无关**。
 
-按字节数看，DeepSeek-V3 的 EP 通信是 TP-8 的 6.7 倍。那为什么 DeepSeek-V3 不用 TP？三个原因。
+按字节数看，DeepSeek-V3 的 EP 通信是 TP-8 的 6.9 倍。那为什么 DeepSeek-V3 不用 TP？三个原因。
 
 **1、TP 的规模上限是一台机器。**NVLink 域是 8 卡，跨节点 TP 会让每层两次 all-reduce（attention 与 FFN 各一次）走 IB，延迟不可接受。而 671 GB 权重两台机器都放不下多少 KV cache，TP-8 从一开始就不够。
 
@@ -1109,7 +1109,7 @@ MoE 把 dense 模型里绑在一起的三个数拆开了：
 | 每步读取参数量，B = 32 | 46.7B | 434B | 70.55B |
 | 每步读取参数量，B = 128 | 46.7B | 660B | 70.55B |
 | EP all-to-all / token / 层 | 32 KiB（BF16） | 168 KiB（FP8 56 + BF16 112） | — |
-| TP-8 all-reduce / token / 层 | — | 25 KiB | 28 KiB |
+| TP-8 all-reduce / token / 层 | — | 24.5 KiB | 28 KiB |
 | 每专家 GEMM 行数，prefill T = 4096 | 1024 | 128 | 4096（dense 的 M） |
 | 每专家 GEMM 行数，decode B = 32 | 8 | 1 | 32（dense 的 M） |
 

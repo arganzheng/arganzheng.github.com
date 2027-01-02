@@ -226,7 +226,7 @@ Table: 本文的章节安排
    - 每步实际读取的参数决定 decode 带宽——期望激活专家数 $$E[1 - (1 - k/E)^B]$$ 在 $$B = 32$$ 时 163 个、读 434B，$$B = 128$$ 时 252 个；"稀疏"节省了算量但没有节省访存
 2. 出路是专家并行：简化模型下 EP32 每卡约 37 GB，EP320 每卡 19.6 GB（真实部署 attention 另做 TP4 × DP、共享专家也走路由，数字会不同）。
 3. 难处是专家并行带来的三项代价：
-   - 每层两次 all-to-all：每 token 每层 dispatch FP8 56 KiB + combine BF16 112 KiB，是 TP-8 all-reduce 的 6.7 倍
+   - 每层两次 all-to-all：每 token 每层 dispatch FP8 56 KiB + combine BF16 112 KiB，是 TP-8 all-reduce 的 6.9 倍
    - 每专家 GEMM 只有 $$Tk/E$$ 行，小 batch 下碎成许多小矩阵
    - 负载不均时最慢的卡决定全层时间；节点受限路由（每 token 最多 4 个节点）、aux-loss-free 均衡、冗余专家都围绕这一项
 4. dense 70B 用一台机器做 TP 就能跑。对 V3，TP-8 会把 $$d_{ff} = 2048$$ 的专家切成 256 列，GEMM 太瘦，且不减少每卡读的专家数。
@@ -703,7 +703,7 @@ Table: 常见误区与正确说法
    1. 三个参数量分开：671B 定显存（FP8 也放不进 640 GB）、37B 定 FLOPs、每步读取随 batch 趋近 671B（$$B = 32$$ 读 434B）。
    2. TP-8 不减少每卡读的专家数，且把 $$d_{ff} = 2048$$ 切成 256 列，GEMM 太瘦。
    3. EP 让每卡只读自己的专家，EP32 每卡约 37 GB、EP320 每卡 19.6 GB（均为均匀分布的简化模型，报告的真实部署见[《MoE 的路由、激活参数量与通信形态》的「大规模 EP 的动机」一节](/moe-compute-and-communication.html#4-大规模-ep-的动机)）。
-   4. 代价是每层两次 all-to-all（每 token 每层 168 KiB，TP-8 all-reduce 的 6.7 倍）、专家 GEMM 只有 $$Tk/E$$ 行、最慢的卡定全层时间。
+   4. 代价是每层两次 all-to-all（每 token 每层 168 KiB，TP-8 all-reduce 的 6.9 倍）、专家 GEMM 只有 $$Tk/E$$ 行、最慢的卡定全层时间。
    5. 节点受限路由（最多 4 个节点）、aux-loss-free 均衡、冗余专家是围绕这些代价的设计，且节点受限路由是训练时定的。
 
    **追问方向**：
