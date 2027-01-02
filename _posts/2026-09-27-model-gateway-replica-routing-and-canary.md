@@ -685,7 +685,7 @@ worker_selection:
 
 PD 分离时改写 `prefill`、`decode` 两项，格式相同。网上常见的 `--router-prefill-load-scale`、`--router-kv-overlap-score-credit` 两个参数还能用，但已弃用。
 
-**PD 分离时两次选择各用一半。**选 prefill 时不计在途 decode 块，只比第一项：同样的三个 worker，得到 8、10、5，选 W3。选 decode 时不计命中，也不计 prefill，只比第二项：24、15、18，选 W2。原因是 KV 反正要从 prefill 传过来，decode 上有没有前缀不重要。
+**PD 分离时两次选择各用一半。**选 prefill 时不计在途 decode 块，只比第一项：同样的三个 worker，得到 8、10、5，选 W3。选 decode 时不计命中，也不计 prefill，只比第二项：24、15、18，选 W2。这是 Dynamo 的取舍：prompt 已经在 prefill 算完，decode 该看自己的负载，不去追前缀。代价是 decode 上本来就有的那段 KV 可能没用上，要从 prefill 再传一遍。
 
 ### 2. 命中块从哪来
 

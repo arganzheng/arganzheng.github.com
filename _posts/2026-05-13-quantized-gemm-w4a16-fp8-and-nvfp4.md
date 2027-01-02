@@ -5,7 +5,7 @@ title: "GPU Kernel 工程（12）：量化 GEMM——W4A16、FP8 与 NVFP4"
 subtitle: "Quantized GEMM: W4A16, FP8 and NVFP4"
 tags: [CUDA, Quantization, GPU, vLLM, AI, AI-Infra]
 catalog: true
-updated: 2026-12-31
+updated: 2027-01-02
 date: 2026-05-13
 ---
 
@@ -675,7 +675,7 @@ vLLM 里走这条路的有 DeepSeek 自己的 DeepGEMM（按形状现场编译�
 
 ### 4. 激活的 scale 每次前向现算
 
-per-token 的 scale 是 $$\max \lvert x \rvert \div 448$$，每行求一次。这就是[《按行归约（上）》](/row-wise-reduction-shared-memory.html#五reduction-的六个版本)的归约，外加一遍转换。拿一行 4 个数算，最大值 4.48，$$s = 0.01$$：
+per-token 的 scale 是 $$\max \lvert x \rvert \div 448$$，每行求一次，量化时除以它（[《浮点格式》](/floating-point-formats-and-mixed-precision.html#2-per-tensor-scaling-与-delayed-scaling)里用的是它的倒数，量化时乘）。这就是[《按行归约（上）》](/row-wise-reduction-shared-memory.html#五reduction-的六个版本)的归约，外加一遍转换。拿一行 4 个数算，最大值 4.48，$$s = 0.01$$：
 
 | 原来的值 | 除以 $$s$$ | 最近的 E4M3 | 还原 | 误差 |
 |---:|---:|---:|---:|---:|

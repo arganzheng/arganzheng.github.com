@@ -205,13 +205,18 @@ def save_kv_layer(self, layer_name, kv_layer, attn_metadata, **kwargs) -> None:
 
 ### 2. 谁搬给谁：按 KV head 对应
 
-prefill 和 decode 可以用不同的卡数：prefill 吃算力，适合多用几张卡；decode 吃显存带宽，适合拆成更多的小实例。TP 按 head 把 KV 切到各张卡上，所以卡数不同时，**要按 head 找对端**：
+prefill 和 decode 可以用不同的卡数。哪边多，要看哪个约束更紧：
+
+- **prompt 长、首 token 要快**：给 prefill 更多的卡，单个请求算得更快。
+- **并发大、上下文长**：给 decode 更多的卡。同样多的 GPU，实例少了，重复的权重就少，留给 KV 的显存更多，每一步也更快。
+
+TP 按 head 把 KV 切到各张卡上，所以卡数不同时，**要按 head 找对端**：
 
 ![异构 TP 下的 KV head 映射（8 个 KV head）：两边卡数不同时，每个 decode rank 读哪些 prefill rank 的哪一段](/img/in-post/inference-communication-kv-head-mapping.svg)
 
 - **(a) decode 的卡更多**（2 → 8）：每个 decode rank 只找一个 prefill rank，读其中属于自己的那一个 head。4 张卡一起读同一张卡，正好让 4 张网卡同时工作。
 - **(b) prefill 的卡更多**（8 → 2）：每个 decode rank 要找 4 个 prefill rank，把 head 拼齐。
-- **(c) head 比卡还少**（4 个 head、8 张卡）：有几张 prefill 卡存着同一个 head，只读其中一份。
+- **(c) head 比卡还少**（4 个 head、8 张卡）：有几张 prefill 卡存着同一个 head，只读其中一份。对应表会这样算，但普通的 GQA 模型用不到：v0.35.0 在握手时检查，prefill 的卡更多、又超过 KV head 数，就直接断言失败，只有带 Mamba 状态的模型放行。所以 **prefill 的 TP 不要超过 KV head 数**。
 
 源码在 `compute_tp_mapping` 里算这张对应表，两边第一次握手时算一次：
 
@@ -250,7 +255,7 @@ else:
 **4、一个实例出错，不能连累别人。** NCCL 里一个 rank 出错，整个 communicator 都要 abort。RDMA 的连接是两两独立的，一条断了，只影响用到它的请求。
 
 > [!NOTE] 传输失败的请求怎样处理
-> 由 `kv_load_failure_policy` 决定：默认 `fail`，这个请求直接报错结束；设成 `recompute`，decode 侧自己把缺的部分重新算一遍。
+> 由 `kv_load_failure_policy` 决定：默认 `fail`，这个请求直接报错结束；设成 `recompute`，请求回到 decode 侧的队列重新排：本地前缀缓存里还有的直接用，其余在 decode 侧自己算。
 
 所以 KV 传输需要的是三样东西：
 
@@ -562,7 +567,7 @@ flowchart TB
 |---|---|
 | 第一个请求就失败，日志有 `NIXL compatibility hash mismatch` | 两边的 vLLM 版本、模型、attention 后端、pull / push 设置是否一致 |
 | 握手连不上 | `VLLM_NIXL_SIDE_CHANNEL_HOST` 默认是 `localhost`，跨机器要改成本机 IP |
-| `num_kv_expired_reqs` 一直涨 | decode 侧排队太久，或者路由没有把请求转过去 |
+| `num_kv_expired_reqs` 一直涨 | 没有人发心跳续期：请求还压在路由手里，没有转给 decode 侧；或者 decode 进程已经退出。只是在 decode 侧排队不会到期，排队时心跳照发 |
 | 请求直接报错结束 | `kv_load_failure_policy` 默认是 `fail`，想让它自己重算就改成 `recompute` |
 
 Table: KV 没有传成时的检查项
@@ -579,7 +584,7 @@ Table: KV 没有传成时的检查项
 
 ### 2. 用的时候怎样决定
 
-- **要不要分开部署**：每张 GPU 都有自己的网卡、GPUDirect RDMA 可用，传输只占 prefill 的几个百分点，才值得。否则先用 chunked prefill。
+- **要不要分开部署**：先算传输时间占 prefill 的多少。每张 GPU 都有自己的网卡、走 GPUDirect RDMA，只占几个百分点，可以分开。没有 RDMA 也不是一定不行：前缀命中多、要传的 KV 少，或者延迟目标宽松，都可能划算。占比高就先用 chunked prefill。
 - **用哪个 connector**：先用默认的 `NixlConnector`（pull）。等 KV 的时间明显时试 push；已经在用 Mooncake 存 KV 的，用 `MooncakeConnector`。
 - **上线前**：跑一次 `ib_write_bw --use_cuda`，记下上限，以后变慢了有得比。
 

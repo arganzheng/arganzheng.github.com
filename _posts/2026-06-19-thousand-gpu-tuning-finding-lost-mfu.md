@@ -6,7 +6,7 @@ subtitle: "Configuring a Thousand-GPU Job (II): Breaking Down the Lost MFU and G
 tags: [Megatron, torchtitan, Distributed Training, MFU, AI, AI-Infra]
 catalog: true
 date: 2026-06-19 12:00:00
-updated: 2026-12-30
+updated: 2027-01-02
 ---
 
 > **更新 @2026-12-30**：版本为 Megatron Core 0.21.0、torchtitan v0.5.0、DeepSpeed 0.20.4、PyTorch 2.16.0。与本篇有关的变化：torchtitan 只编译点名的小函数（Local Compile），整 block 编译与 H100 上的 Float8 已移除；torchtitan 默认开 CUDA graph，并支持在 PP 下录制；DeepSpeed 新增 DeepCompile，把 ZeRO 的通信编进计算图。
@@ -391,7 +391,7 @@ H100 的 FP8 tensor core 峰值是 bf16 的两倍（1979 对 989 TFLOPS 标称�
 
 按 bf16 峰值算 MFU 时 FP8 GEMM 的「达峰率」会超过 100%，所以开 FP8 后更好的比较口径是 token/s。
 
-H100 上走 FP8 要靠 Megatron 与 Transformer Engine：`--fp8-format hybrid` 一族与 `TransformerConfig.fp8` / `fp8_recipe`，recipe 有 `tensorwise` / `delayed` / `mxfp8` / `blockwise`。真正生效的是 `megatron/core/extensions/transformer_engine.py` 的 `TELinear`、`TELayerNormColumnParallelLinear`、`TERowParallelLinear`，不走这几个类的线性层仍是 bf16。首尾层常留在 bf16（`first_last_layers_bf16`）。`delayed` recipe 要跨 step 的 amax 历史，重计算时 amax 不能统计两次，这由 TE 的 checkpoint 路径处理。
+H100 上走 FP8 要靠 Megatron 与 Transformer Engine：`--fp8-format` 定格式，`--fp8-recipe` 定 scale 怎样算，对应 `TransformerConfig` 的 `fp8` 与 `fp8_recipe`。recipe 有 `delayed`（默认）、`tensorwise`、`blockwise`、`mxfp8`，其中 `mxfp8` 要 Blackwell。格式有两种：`hybrid` 的梯度用 E5M2，`e4m3` 全部用 E4M3；按块和 MXFP8 的 recipe 配 `e4m3`。真正生效的是 `megatron/core/extensions/transformer_engine.py` 的 `TELinear`、`TELayerNormColumnParallelLinear`、`TERowParallelLinear`，不走这几个类的线性层仍是 bf16。首尾层常留在 bf16（`first_last_layers_bf16`），但默认的 `delayed` 不支持，两个一起开会报 `ValueError`，要换别的 recipe。`delayed` recipe 要跨 step 的 amax 历史，重计算时 amax 不能统计两次，这由 TE 的 checkpoint 路径处理。
 
 torchtitan 的低精度训练在 `torchtitan/quantization/` 下，只有 MXFP8 和 NVFP4，都要 Blackwell 和 torchao；在 H100 上用 torchtitan 就是 bf16。
 

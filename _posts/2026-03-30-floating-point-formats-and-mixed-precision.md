@@ -5,7 +5,7 @@ title: "现代 LLM 结构（10）：浮点格式、数值稳定性与混合精�
 subtitle: "Floating-Point Formats, Numerical Stability and Mixed Precision"
 tags: [Transformer, LLM, AI, AI-Infra]
 catalog: true
-updated: 2026-12-08
+updated: 2027-01-02
 date: 2026-03-30
 ---
 
@@ -524,12 +524,12 @@ FP8 有两个变体，恰好对应训练里两类性质不同的张量：
 
 ### 2. per-tensor scaling 与 delayed scaling
 
-E4M3 的范围只有 5 个十进制数量级，任何真实张量都要先乘一个 scale 才能放进去。最简单的是 **per-tensor scaling**：整个张量共享一个 $$s = 448 / \text{amax}(x)$$，量化 $$\tilde x = \text{fl}_{\text{E4M3}}(s \cdot x)$$，GEMM 之后再把两个输入的 scale 乘回去。问题是 amax 需要先扫一遍张量才能得到，这意味着每个 GEMM 之前多一次全张量的读取，而 FP8 训练的收益恰恰在于省访存。
+E4M3 的范围只有 5 个十进制数量级，任何真实张量都要先乘一个 scale 才能放进去。最简单的是 **per-tensor scaling**：整个张量共享一个 $$s = 448 / \text{amax}(x)$$，量化 $$\tilde x = \text{fl}_{\text{E4M3}}(s \cdot x)$$，GEMM 之后再除掉两个输入的 scale。（有的资料把 scale 定义成倒数 $$\text{amax} / 448$$，量化时除、还原时乘，是同一件事。）问题是 amax 需要先扫一遍张量才能得到，这意味着每个 GEMM 之前多一次全张量的读取，而 FP8 训练的收益恰恰在于省访存。
 
-Transformer Engine 使用 **delayed scaling**：不用当前张量的 amax，而是用这个张量在过去若干步（默认记录最近 1024 步的历史）的 amax 的最大值或最近值来确定本步的 scale，本步的 amax 在 GEMM 的 epilogue 里顺便算出来，更新历史供下一步用。这样量化与 GEMM 可以融合在一个 kernel 里，代价是当激活分布突变时，scale 落后一步，可能溢出（E4M3 无 inf，溢出饱和成 448 或变 NaN）。
+Transformer Engine 使用 **delayed scaling**：不用当前张量的 amax，而是用这个张量在过去若干步（默认记录最近 1024 步的历史）的 amax 的最大值或最近值来确定本步的 scale，本步的 amax 由量化 kernel 一边转换一边记下，更新历史供下一步用。这样 $$x$$ 只读一遍，代价是当激活分布突变时，scale 落后一步，可能溢出（E4M3 无 inf，溢出饱和成 448 或变 NaN）。
 
 ```mermaid
-%% 图：per-tensor scaling 与 delayed scaling：前者读两遍 x，后者用历史 amax 把量化与 GEMM 融合成一遍
+%% 图：per-tensor scaling 与 delayed scaling：前者读两遍 x，后者用历史 amax 定 scale，读一遍就够
 flowchart TB
     subgraph pt["per-tensor scaling: 即时 amax"]
         direction TB
@@ -543,10 +543,10 @@ flowchart TB
         direction TB
         h["<b>amax 历史窗口</b><br/>(最近 1024 步)"]
         s2["$$s_t$$ = 448 / max(历史)<br/>不读 x 即可得到"]
-        q2["<b>唯一一遍读 x:</b><br/>量化 + FP8 GEMM 融合"]
-        e2["epilogue 顺便算出 amax_t"]
+        q2["<b>唯一一遍读 x:</b><br/>量化为 E4M3,<br/>同时记下 amax_t"]
+        e2["FP8 GEMM"]
         h --> s2 --> q2 --> e2
-        e2 -->|"写入历史, 供第 t+1 步用"| h
+        q2 -->|"写入历史, 供第 t+1 步用"| h
     end
     classDef extra fill:#fadbd8,stroke:#c0392b;
     classDef fused fill:#d5f5e3,stroke:#1e8449;
@@ -554,7 +554,7 @@ flowchart TB
     class q2 fused;
 ```
 
-左边多出的那一遍读取（红色）正是 FP8 想省掉的访存；右边用一个环路把 amax 的计算挪到上一步的 epilogue 里（绿色节点只读一遍 $$x$$），换来的是 $$s_t$$ 总是基于 $$t-1$$ 及更早的统计。
+左边多出的那一遍读取（红色）正是 FP8 想省掉的访存；右边的 scale 来自前几步留下的 amax，所以绿色节点只读一遍 $$x$$，转换时顺便记下这一步的 amax。代价是 $$s_t$$ 总是基于 $$t-1$$ 及更早的统计。
 
 ### 3. DeepSeek-V3：分块 scale 与累加周期配合
 
@@ -1056,7 +1056,7 @@ V3-fp8-recipe 13 B/param  state=8.72 TB  {'weight_copy': 1, 'grad': 4, 'master':
 - 数值丢失有四种典型位置：大数吃小数（残差流）、长求和（归约用树形）、指数溢出（softmax 减最大值、online softmax 的重缩放）、相消（方差用 Welford、RMSNorm 用 FP32 算均方）；
 - FP8 训练的常见分工是 E4M3 存权重/激活、E5M2 存梯度（DeepSeek-V3 全部用 E4M3），scale 的粒度决定一个离群值能拖累多少邻居，分块 128 与累加提升周期 128 是同一个设计；
 - 两个 kernel 的差异在 $$\varepsilon$$ 到 $$\varepsilon\sqrt{k}$$ 之间是噪声，大几个数量级或有系统性符号是 bug；非确定性来自 atomicAdd 与 split-K，确定性模式有明确的性能代价。
-- 4 位浮点的元素格式 E2M1 只有 0、0.5、1、1.5、2、3、4、6 八个非负值，必须配分块缩放：MXFP4 每 32 个数一个 2 的幂缩放（每参数 4.25 位），NVFP4 每 16 个数一个 E4M3 缩放（4.5 位）。gpt-oss 用它发布 MoE 权重，Nemotron 3 Super 用它预训练，DeepSeek-V4 对专家权重做量化感知训练；省的是权重字节与 decode 的访存，算力和训练状态都不变。
+- 4 位浮点的元素格式 E2M1 只有 0、0.5、1、1.5、2、3、4、6 八个非负值，必须配分块缩放：MXFP4 每 32 个数一个 2 的幂缩放（每参数 4.25 位），NVFP4 每 16 个数一个 E4M3 缩放（4.5 位）。gpt-oss 用它发布 MoE 权重，Nemotron 3 Super 用它预训练，DeepSeek-V4 对专家权重做量化感知训练；省的是权重字节与 decode 的访存，训练状态不变。算力看硬件：没有 FP4 Tensor Core 的卡上不变；Blackwell 上权重和激活都是 4 位时，标称峰值是 BF16 的 4 倍。
 
 | 格式 | 位布局 | 最大值 | 最小正规 | ε=2^-M | 单位舍入 u | 备注 |
 |---|---|---|---|---|---|---|

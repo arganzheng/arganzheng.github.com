@@ -4,7 +4,7 @@ series: deep-dive-into-vllm
 title: 大模型推理系统揭秘（06）：KV Cache：LLM Serving 的第一号内存问题
 tags: [AI, AI-Infra, Inference]
 catalog: true
-updated: 2026-12-31
+updated: 2027-01-02
 date: 2026-06-30
 ---
 
@@ -1052,11 +1052,11 @@ scale 在写 cache 时动态计算，checkpoint 里的 scale 一律不用。每�
 | FlashAttention | `fp8`、`fp8_e4m3` | Hopper（SM90）用 FA3，Blackwell（SM100）用 FA4；不支持 `fp8_e5m2`（`flash_attn_supports_kv_cache_dtype()`） |
 | FlashInfer | `fp8`、`fp8_e4m3`、`fp8_e5m2`、`nvfp4`、`nvfp4_4over6` | — |
 | Triton | `fp8`、`fp8_e4m3`、`fp8_e5m2`、三种 `*_per_token_head` | — |
-| MLA 后端（FlashMLA、CUTLASS MLA、FlashInfer MLA、Triton MLA） | `fp8`、`fp8_e4m3` | — |
+| MLA 后端（FlashMLA、CUTLASS MLA、FlashInfer MLA、Triton MLA） | `fp8`、`fp8_e4m3` | CUTLASS MLA 只接受 scale 为 1.0，checkpoint 里带了别的值，运行时报 `NotImplementedError` |
 
 Table: v0.35.0 主要 attention 后端的 supported_kv_cache_dtypes
 
-每个后端类（`vllm/v1/attention/backends/`）的 `supported_kv_cache_dtypes` 列出它接受的取值，后端选择时不匹配的直接排除。所以 per-token-head 量化只能走 Triton 后端；在 H100 上用默认的 FlashAttention 时，能选的只有 E4M3 按张量量化。FlashAttention 的 FP8 路径连 query 也一起量化（没有 `q_scale` 时用 `k_scale` 代替，会打警告），attention 的乘法在 FP8 上做。
+每个后端类（`vllm/v1/attention/backends/`）的 `supported_kv_cache_dtypes` 列出它接受的取值，后端选择时不匹配的直接排除。所以 per-token-head 量化只能走 Triton 后端；在 H100 上用默认的 FlashAttention 时，能选的只有 E4M3。scale 一般按张量；用 compressed-tensors 格式、校准时选了按头（`strategy` 为 `attn_head`）的 checkpoint，每个 KV 头可以有自己的 scale，要 FlashAttention 3 以上，其他后端都不支持。FlashAttention 的 FP8 路径连 query 也一起量化，attention 的乘法在 FP8 上做；checkpoint 里没有 `q_scale` 时按 1.0 算，并打警告。
 
 #### 3.5 算账：Llama-3-70B / 8×H100 能多装多少
 
@@ -1107,7 +1107,7 @@ Table: Llama-3-70B / 8×H100 每卡 50 GiB KV 池在 BF16 与 FP8 下的并发�
 - 一次请求的 KV 生命周期是：Prefill 批量写入 → Decode 逐 slot 追加 → 完成或被抢占时归还；block 只有"写满"才会进入 Prefix Cache，所以复用粒度是 `block_size` 而不是单个 token。
 - Prefix Cache 用链式哈希做键（`extra_keys` 隔离 LoRA、多模态、`cache_salt`），从链头逐 block 查到第一个未命中为止，命中上限是 `num_tokens - 1`；命中的 block 若还在空闲队列里，要算进本次分配的容量。空闲 block 按 LRU 排队、同一请求的链尾先走，驱逐是分配时顺手做的。前缀不稳定、工作集超过 KV 池、高负载、抢占与多实例、整个 block 粒度，都会让命中率塌下去。
 - 混合模型里各层的 KV 寿命不同：vLLM 把层分成层数相同、页大小相同的 KV cache group，共用一个 KV 池；滑窗组每步把窗口外的 block 换成 null_block 归还，默认只在 prompt 末尾和公共前缀末尾留下可命中的 block。Gemma-3-27B 的 32K 请求因此从 15.5 GiB 降到约 3 GiB；代价是分组填充、部分功能不支持，以及 KV connector 必须支持 HMA。
-- 让 KV Cache 更小有三个正交层面：系统管理层（分页、Prefix Cache、混合 KV 管理）、模型架构层（MQA / GQA / MLA）、数值层（KV 量化）。H100 默认的 FlashAttention 后端只支持 E4M3 按张量量化，scale 是每层一对标量；Llama-3-70B 换成 FP8 后每卡并发上限翻倍，PD 两端的 `kv_cache_dtype` 必须一致。
+- 让 KV Cache 更小有三个正交层面：系统管理层（分页、Prefix Cache、混合 KV 管理）、模型架构层（MQA / GQA / MLA）、数值层（KV 量化）。H100 默认的 FlashAttention 后端只支持 E4M3，scale 一般是每层一对标量；Llama-3-70B 换成 FP8 后每卡并发上限翻倍，PD 两端的 `kv_cache_dtype` 必须一致。
 - 显存不够时 vLLM 抢占用重算；CPU 层是 Prefix Cache 的二级缓存，不是抢占时的换出目的地（[《KV 分层与共享》](/tiered-and-shared-kv-cache.html)）。
 
 ## 八、自测
@@ -1156,7 +1156,7 @@ Table: Llama-3-70B / 8×H100 每卡 50 GiB KV 池在 BF16 与 FP8 下的并发�
 
    <details markdown="1"><summary>答案</summary>
 
-   每卡每 token 40 KiB → 20 KiB，KV 池 20,480 → 40,960 个 block；8K 请求 128 个 block，并发 160 → 320。FlashAttention 在 H100 上走 FA3，只支持 E4M3 按张量量化；没有 scale 时 `k_scale = v_scale = 1.0` 并打警告，很小的数会变成 0，上线前要在评测集上对比。
+   每卡每 token 40 KiB → 20 KiB，KV 池 20,480 → 40,960 个 block；8K 请求 128 个 block，并发 160 → 320。FlashAttention 在 H100 上走 FA3，只支持 E4M3；没有 scale 时 `k_scale = v_scale = 1.0` 并打警告，很小的数会变成 0，上线前要在评测集上对比。
 
    </details>
 

@@ -578,10 +578,10 @@ D 上可能已经有这个 prompt 的前缀。协议支持只传缺失的后缀�
 
 D 的目标 block 必须按它自己的 attention backend 所需布局写入。反向的 P TP=2、D TP=8，则是多个 D rank 各自读取某个 P rank 中不同的 head 片段。
 
-两种情况可以少读几个源：
+两种情况下，几个 P rank 存着相同的 KV：
 
-- **GQA 复制**：P 的 TP 大于 KV heads 数时，部分 rank 持有相同 KV head，读取时可去掉重复源；
-- **MLA 复制**：MLA 的 latent cache 在 TP rank 间是复制的，选一个源读取即可，不用按普通 attention 的 head 切分去拼接。
+- **MLA**：latent cache 在每个 TP rank 上都一样，选一个源读就够，不用按 head 拼接。
+- **P 的 TP 大于 KV head 数**：几个 rank 持有同一个 KV head。D 的 TP 不小于 P 时，每个 D rank 仍然只读一个源；D 的 TP 更小时，vLLM v0.35.0 的 NixlConnector 在握手时就断言失败，普通 GQA 模型不能这样配（带 Mamba 状态的模型除外）。所以要让 P 的 TP 不超过 KV head 数。
 
 TP 映射、block 大小、状态类型、布局转换必须共同满足兼容性约束，不是任意模型、任意 TP 比例、任意 backend 都能互传。**资源配置可以独立，并不意味着状态表示可以不兼容。**
 
@@ -624,7 +624,9 @@ Table: 交接时间的组成
 所以比较 NVLink、InfiniBand、RoCE 或 TCP 时，要先画出 **GPU → 本地互联 / PCIe → NIC → 网络 → NIC → GPU** 的共享关系，再给出有效带宽。GPUDirect RDMA 可以减少 CPU 中转，但是否实际使用、能达到多少带宽，取决于设备、驱动、注册方式和拓扑。
 
 > [!NOTE] 没有 RDMA 也可以做 PD 分离
-> RDMA / GPUDirect 常是高负载部署的重要条件，却不是 PD 原理成立的必要条件。KV 很小、命中很多、延迟目标宽松，或者共置干扰很大时，较慢链路也可能有价值，要按自己的负载算出临界点。
+> RDMA / GPUDirect 常是高负载部署的重要条件，却不是 PD 原理成立的必要条件。KV 很小、命中很多、延迟目标宽松，或者共置干扰很大时，较慢链路也可能有价值。
+>
+> 判断时先算传输占 prefill 的比例。上面的例子里，一个 2050 token 的 prompt 要算约 92 ms：各有网卡时传 1.7 ms，约 2%；共用一张时传 13.4 ms，约 15%。
 
 #### 4.3 一次传多大一块
 
@@ -1669,7 +1671,7 @@ Table: PD 分离中容易混淆的概念
 
    <details markdown="1"><summary>答案</summary>
 
-   P：compute-bound，大 batch、高 TP（权重读一次服务很多 token）、追 TTFT 与吞吐；D：memory-bound，大并发、大 KV 池、追 TPOT，TP 按延迟和显存选。共置时 TP 度、batch、KV 预算只能有一套，对哪一侧都不是最优。
+   P：compute-bound，大 batch（权重读一次服务很多 token），追 TTFT 与吞吐；D：memory-bound，大并发、大 KV 池，追 TPOT。TP 没有固定的大小关系：prompt 长、TTFT 紧，P 用大 TP；并发大、KV 多，D 用大 TP。共置时 TP 度、batch、KV 预算只能有一套，对哪一侧都不是最优。
 
    </details>
 

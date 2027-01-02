@@ -5,7 +5,7 @@ title: "算子开发（04）：低比特线性层"
 subtitle: "Low-Bit Linear Layers: Weight Formats, Repacking, Kernels and Integration"
 tags: [Operator, Kernel, vLLM, Quantization, GEMM, AI-Infra]
 catalog: true
-updated: 2026-12-30
+updated: 2027-01-02
 date: 2026-08-21
 ---
 
@@ -1433,7 +1433,7 @@ W8A8 FP8   M = 366
 **说明**：
 
 - 输出里的「交叉点」是一种格式**自己**从受访存限制转为受算力限制的 M，也就是图里每条线的拐弯处：W4A16 在 87，BF16 在 336，FP8 在 366。它不是换格式的门槛：M 在 87 到 164 之间，W4A16 已经受算力限制，仍比 FP8 快；
-- [《量化 GEMM——W4A16、FP8 与 NVFP4》](/quantized-gemm-w4a16-fp8-and-nvfp4.html#4-交叉点在哪)只算权重字节，得到 W4A16 的拐弯处约 74；这里多算了激活和输出的字节，所以大一些；
+- [《量化 GEMM——W4A16、FP8 与 NVFP4》](/quantized-gemm-w4a16-fp8-and-nvfp4.html#4-交叉点在哪)用 A100 算，W4A16 的拐弯处约 44；换成 H100 约 90，和这里的 87 接近，差一点是因为矩阵形状不同；
 - 图里没有画 int8 和 NVFP4。int8 W8A8 的字节数和 FP8 相同，H100 上 int8 的标称峰值也是 1979 TOPS，曲线和 FP8 重合；NVFP4 在 H100 上没有对应的 Tensor Core，只能当 W4A16 算；
 - W8A8 每次前向要多一次激活量化（第三章的 `quant_fp8`，vLLM 里是单独的算子），图里没有算进去。
 

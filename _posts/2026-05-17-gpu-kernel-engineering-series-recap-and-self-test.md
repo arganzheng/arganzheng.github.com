@@ -6,7 +6,7 @@ subtitle: "GPU Kernel Engineering: Series Recap and Final Self-Test"
 tags: [CUDA, Triton, GPU, AI, AI-Infra]
 catalog: true
 date: 2026-05-17 20:00:00
-updated: 2026-12-31
+updated: 2027-01-02
 ---
 
 > **更新 @2026-12-31**：本文引用的是 vLLM v0.35.0、PyTorch v2.14.0、CUTLASS v4.7.1、TileLang v0.1.12。文章日期只表示阅读顺序，所以可能早于文中版本的发布日期。
@@ -142,7 +142,7 @@ Table: 本文的章节安排
 - Sectors/Req 理想 = 每线程字节数；Local load/store 非零 = 寄存器 spill。
 - 寄存器 > 32 开始压占用率、128+ 是 GEMM 常态；把 TM×TN 从 8×8 降到 4×8 能让寄存器减半，代价是每个输出摊到的 shared 读取从 $$1/8 + 1/8 = 0.25$$ 变成 $$1/4 + 1/8 = 0.375$$，是原来的 1.5 倍。
 - 不 flush L2（A100 40 MB、H100 50 MB）量到的是 L2 带宽，数字虚高数倍。
-- nsys 开销只有几个百分点、可以跑整个前向；ncu 要把一个 kernel 重放几十次，所以用 `-k` / `-c` 过滤。
+- nsys 不重放 kernel，可以跑整个前向；它也有开销，采的事件越多、kernel 越短，拖慢得越多，所以计时不要在开着 nsys 时做；ncu 要把一个 kernel 重放几十次，所以用 `-k` / `-c` 过滤。
 - 文中那张 BF16 vector add 的 ncu 量级表是按字节数与硬件参数**推算**出的参照区间，不是某次实测报告。
 
 **常见误解**："stall 原因是 profiler 最有用的信息"——只有 latency-bound 时才有诊断价值；SOL 已满时等访存是正常的。另一个："先打开 profiler 看热点，再决定改什么"——没有下界就不知道热点该多快，profiler 只告诉你时间花在哪，不告诉你该花多少。

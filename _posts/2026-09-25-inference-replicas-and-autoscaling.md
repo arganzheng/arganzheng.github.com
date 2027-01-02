@@ -865,7 +865,7 @@ Prometheus scaler 的 metadata 键在 `pkg/scalers/prometheus_scaler.go` 的 `pr
 
 prefill 与 decode 的饱和信号不同：prefill 是算力受限，主指标用输入 token 到达率，除以单副本的 prefill 吞吐就是需要的副本数；prefill 副本自己的 `vllm:num_requests_waiting` 只做兜底，理由和不分离时一样，它非零时已经在排队了（EPP 侧的 `llm_d_epp_inflight_requests`、`llm_d_epp_flow_control_queue_size` 是池级的，不分角色，只能做整体需求信号）；decode 是并发与 KV 受限，指标是 `vllm:num_requests_running` 或 `vllm:kv_cache_usage_perc`。对象层需要两个独立的 `/scale` 目标：两个 Deployment / LWS 各挂一个 ScaledObject；`DisaggregatedSet` 用 `scaling.mode: External` 为每个角色生成 `DisaggregatedSetRoleScaler`。
 
-一个约束：xPyD 的比例不是任意的。prefill 副本产生的 KV 要能被 decode 副本吸收，NixlConnector 还要求 decode 的 TP 不小于 prefill 的 TP，反过来多数模型不支持（llm-d `docs/operations/disaggregation/vllm.md`）。实践中通常固定比例、按同一比例扩缩，或者只让一侧弹性、另一侧按容量上限配死。
+一个约束：xPyD 的比例不是任意的。prefill 副本产生的 KV 要能被 decode 副本吸收，两边的 TP 可以不同，但有一种组合会在握手时失败：prefill 的 TP 大于 decode 的 TP，又超过了模型的 KV head 数（MLA 和带 Mamba 状态的模型不受限）。llm-d 的文档建议得更保守，始终让 decode 的 TP 不小于 prefill（`docs/operations/disaggregation/vllm.md`）。实践中通常固定比例、按同一比例扩缩，或者只让一侧弹性、另一侧按容量上限配死。
 
 ### 5. 用 scale-bench.py 验证
 

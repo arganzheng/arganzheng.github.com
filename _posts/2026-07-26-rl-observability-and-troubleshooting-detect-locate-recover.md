@@ -6,7 +6,7 @@ subtitle: "Observability and Troubleshooting: Detecting, Locating and Recovering
 tags: [RL, verl, vLLM, Observability, Debugging, Distributed Training, AI, AI-Infra]
 catalog: true
 date: 2026-07-26
-updated: 2026-12-30
+updated: 2027-01-02
 ---
 
 > **更新 @2026-12-30**：本文以 verl v0.10.0、vLLM v0.35.0、PyTorch v2.14.0 为准。verl v0.10.0 里旧 trainer 已删除，两次完整训练的 reward 曲线不能再做到逐位相同，确定性回归要改成「回放同一批轨迹，只比训练侧」。文章日期只表示阅读顺序，所以可能早于文中版本的发布日期。
@@ -235,7 +235,7 @@ torchfrtrace /shared/fr -p train_rank_ -j --selected-ranks 3 7   # 只打印这�
 
 - **每组进程用自己的文件名前缀。**默认都写到 `~/.cache/torch/comm_lib_trace_rank_<rank>`。同一台机器上训练器的 rank 0 和推理引擎的 rank 0 会互相覆盖。
 - **它只记 PyTorch 自己的进程组。**训练侧的 FSDP、Megatron 和 vLLM 的 TP 通信都在内。verl 的 `nccl` 同步后端走的是 Ray 的 collective 加 CuPy，不经过 PyTorch，所以卡在 `update_weights` 的广播上时，它查不到，要靠 `py-spy` 和 `NCCL_DEBUG=INFO`。
-- **先有超时，才有文件。**`nccl_timeout` 太长，静默的时间就长。等不及时可以预先设 `TORCH_NCCL_DEBUG_INFO_PIPE_FILE`，往那个管道里写任意内容就会立刻导出。
+- **先有超时，才有文件。**`nccl_timeout` 太长，静默的时间就长。等不及时可以预先设 `TORCH_NCCL_DEBUG_INFO_PIPE_FILE`，往那个管道里写任意内容就会立刻导出。这个变量只对 v2.14.0 的默认 NCCL 后端有效，升到 v2.16.0 以后设了也没有作用，要改用 [PyTorch 的调试服务](/communication-debugging-finding-the-missing-rank-with-flight-recorder.html#4-定期落盘让掉队的-rank-也留下记录)主动取。
 
 > [!NOTE] Java 经验参照：集合通信挂住不是死锁
 >

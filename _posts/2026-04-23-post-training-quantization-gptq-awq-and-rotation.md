@@ -5,7 +5,7 @@ title: "高效推理与压缩（03）：训练后量化：误差模型、GPTQ、
 subtitle: "Post-Training Quantization: Error Models, GPTQ, AWQ and Rotation"
 tags: [AI, LLM, Inference, Quantization]
 catalog: true
-updated: 2026-10-18
+updated: 2027-01-02
 date: 2026-04-23
 ---
 
@@ -468,7 +468,7 @@ $$
 
 从约 6.7B 起，激活在**固定的少数 hidden 维度**上系统性地出现几十到几百倍于其他维度的值。后续研究（Sun 等 2024 "massive activations"；Bondarenko 等 2023）进一步区分了离群值的类型：
 
-- **massive activations** 出现在残差流的少数维度、少数 token 位置（第一个 token、分隔符、某些低语义 token）上，值可达数千，它们的作用类似一个**常数偏置**——attention 通过它们实现"不关注任何东西"（attention sink，《量化感知训练、低比特与量化模型的评测》 KV 那里再讲）。它们由 LayerNorm 的放大与 attention 的 softmax 共同造成：模型学到用一个极大的固定值来控制 softmax 的分配。
+- **massive activations** 出现在残差流的少数维度、少数 token 位置（第一个 token、分隔符、某些低语义 token）上，值可达数千，它们的作用类似一个**常数偏置**——attention 通过它们实现"不关注任何东西"（attention sink，见[《KV cache 压缩》](/kv-cache-compression-quantization-eviction-and-sparse-attention.html#1-attention-sink-的成因)）。它们由 LayerNorm 的放大与 attention 的 softmax 共同造成：模型学到用一个极大的固定值来控制 softmax 的分配。
 - **通道级离群**（outlier features）是另一类：某些 hidden 维度在所有 token 上都比其他维度大 20–100 倍。它们对应 LayerNorm 的 $$\gamma$$ 参数里的大值——归一化之后被 $$\gamma$$ 放大。这类离群随模型规模增长，在 6.7B 附近"相变"（Dettmers 等 2022 的观察：离群维度的数量与影响在这个规模突然增加）。
 
 两类离群值都让 per-tensor 或 per-token 的激活量化失效：一个 token 向量里有一个 1000、其余是 1，INT8 的 $$\Delta = 1000/127 \approx 8$$，其余全部量化为零。
@@ -647,7 +647,7 @@ Llama-3.1-70B（70.6B 参数，其中 embedding + lm_head 2.1B）：
 
 | 配置 | 权重字节 | 备注 |
 |---|---|---|
-| BF16 | 141 GB | 2 张 H100 装不下（加 KV） |
+| BF16 | 141 GB | 一张装不下；2 张 H100 共 160 GB，只剩约 19 GB 给 KV 和其他开销 |
 | W8A8 / FP8 | 70.6 GB | 一张 H100 80 GB 刚好，KV 空间小 |
 | W4A16 g128（lm_head / embedding 保持 BF16） | $$68.5 \times 0.52 + 2.1 \times 2 = 39.8$$ GB | 一张 H100 装下并留 40 GB 给 KV |
 | W4A4 g128 | 同上，激活也是 4 bit | 算力也翻倍（需要 INT4 / FP4 Tensor Core） |

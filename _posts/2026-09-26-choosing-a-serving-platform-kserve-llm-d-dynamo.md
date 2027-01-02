@@ -533,7 +533,7 @@ Table: llm-d 的交付物
 
 Table: llm-d 的 well-lit paths
 
-每条路径两件东西：Router 的 Helm values（EPP 的 `EndpointPickerConfig` 插件链）与模型服务器的 Kustomize overlay。PD 路径的 `router/pd-disaggregation.values.yaml` 用两个 `schedulingProfiles` 分别选出 prefill 与 decode 端点，插件链见[《模型网关》](/model-gateway-replica-routing-and-canary.html#5-pd-分离一次选两个-pod)。什么时候该用 PD，`docs/architecture/disaggregation/pd-disaggregation.md` 说得清楚：中大模型、长输入（10k ISL 而不是 200）、稀疏 MoE（mixture of experts，混合专家模型） 才值得分离；prefill 用少并行多副本、decode 用多并行少副本；调 xPyD 比例，例如 5k 输入、250 输出的 gpt-oss-120b 用 8 个 TP=1 的 prefill 配 2 个 TP=4 的 decode。
+每条路径两件东西：Router 的 Helm values（EPP 的 `EndpointPickerConfig` 插件链）与模型服务器的 Kustomize overlay。PD 路径的 `router/pd-disaggregation.values.yaml` 用两个 `schedulingProfiles` 分别选出 prefill 与 decode 端点，插件链见[《模型网关》](/model-gateway-replica-routing-and-canary.html#5-pd-分离一次选两个-pod)。什么时候该用 PD，`docs/architecture/disaggregation/pd-disaggregation.md` 说得清楚：中大模型、长输入（10k ISL 而不是 200）、稀疏 MoE（mixture of experts，混合专家模型） 才值得分离；prefill 用少并行多副本、decode 用多并行少副本，decode 这样能少存几份权重、多留显存给 KV；调 xPyD 比例，例如 5k 输入、250 输出的 gpt-oss-120b 用 8 个 TP=1 的 prefill 配 2 个 TP=4 的 decode。这是看重吞吐时的配法；prompt 很长、TTFT 目标又紧，就要给 prefill 更大的 TP。
 
 ### 4. 与 KServe 的关系
 

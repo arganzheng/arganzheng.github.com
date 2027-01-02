@@ -6,7 +6,7 @@ subtitle: "Slow Training: From Step Time to Root Cause"
 tags: [性能诊断, 分布式训练, 可观测, AI, AI-Infra]
 catalog: true
 date: 2026-10-10
-updated: 2026-12-31
+updated: 2027-01-02
 ---
 
 > **更新 @2026-12-31**：本文引用的是 PyTorch v2.16.0。文章日期只表示阅读顺序，所以可能早于文中版本的发布日期。
@@ -399,13 +399,13 @@ Table: 同样的现象，单独测 GPU 才分得开
 
 通信变长有两种可能：传得慢，或者有人来得晚。先算出应该传多久，才知道现在的数有没有问题。
 
-一次环形的 all-reduce，每张卡要发出的数据量是 $$2(N-1)/N$$ 倍的张量大小。8 张卡、每张卡 1 GB 的梯度、单向 50 GB/s 的网卡：
+一次环形的 all-reduce，每张卡要发出的数据量是 $$2(N-1)/N$$ 倍的张量大小。8 台机器、每台出一张卡、每张卡 1 GB 的梯度、单向 50 GB/s 的网卡：
 
 $$
 t = \frac{2 \times 7}{8} \times \frac{1\ \text{GB}}{50\ \text{GB/s}} = 35\ \text{ms}
 $$
 
-实测 40 ms，说明网络正常；实测 100 ms，就往下查。这个公式只对大张量有用。小张量的时间主要是启动延迟，要拿 `nccl-tests` 的实测值作参照，见[《通信调优与排障（上）》](/communication-tuning-finding-the-slow-layer-with-nccl-tests.html)。
+实测 40 ms，说明网络正常；实测 100 ms，就往下查。同一台机器里的卡之间走 NVLink，要换成 NVLink 的带宽来算。这个公式只对大张量有用。小张量的时间主要是启动延迟，要拿 `nccl-tests` 的实测值作参照，见[《通信调优与排障（上）》](/communication-tuning-finding-the-slow-layer-with-nccl-tests.html)。
 
 ### 2. 传得慢，还是来得晚
 

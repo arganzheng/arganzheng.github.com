@@ -208,7 +208,7 @@ A～D 是代码问题，出现在特定步数、可复现，且各 rank 的"最�
 
 ```bash title="py-spy / gdb / cuda-gdb 看三层栈"
 # Python 栈：每个 rank 停在哪一行 Python 代码。--native 会带上 C 栈
-py-spy dump --pid <pid>                    # 不需要 root，不 attach，秒级
+py-spy dump --pid <pid>                    # 秒级；读别的进程要 root 或 SYS_PTRACE，容器要提前开好
 py-spy dump --pid <pid> --native | head -80
 
 # C++ 栈：确认是阻塞在 cudaStreamSynchronize / ncclCommAbort / TCPStore wait 还是别的 mutex
@@ -325,7 +325,7 @@ Table: Flight Recorder 的环境变量与默认值
 默认前缀在每台机器自己的 home 下，作业被清理后很难收齐，生产训练至少要把它指到共享存储：
 
 ```bash title="生产训练建议显式设置的 FR 变量"
-export TORCH_FR_BUFFER_SIZE=2000
+export TORCH_FR_BUFFER_SIZE=20000         # 默认 2000，每步几百次通信时只够几步
 export TORCH_FR_DUMP_ON_TIMEOUT=1
 export TORCH_FR_DUMP_TEMP_FILE=/shared/fr_dumps/${JOB_ID}/trace_   # 共享存储，后接 rank 号；目录要先建好
 ```
@@ -406,7 +406,7 @@ start_debug_server(port=25999, dump_dir=f"/shared/fr_dumps/{job_id}/periodic", d
 | 默认写的内容 | 是什么 | 排查卡住时看什么 |
 |---|---|---|
 | `stacks` | 全部 rank 的 Python 栈 | 谁停在通信之外 |
-| `fr_trace` | 对齐好的 Flight Recorder 表 | 谁比别人少一条 |
+| `fr_trace` | Flight Recorder 表，但只有 gloo 后端的记录 | 用不上：NCCL 的记录要另取，见下面第二条 |
 | `c10d_health_check` | 各 rank 的 c10d 后端是否健康 | 谁判定了超时 |
 | `torchcomms_health_check` | torchcomms 后端是否健康 | 没用 torchcomms 时不用看 |
 
@@ -415,6 +415,7 @@ Table: 定期落盘默认写的四种内容
 **说明**：
 
 - **第 5 分钟就已经有答案。** 卡住之后的每一轮里，rank 5 的栈都停在 `torch.save`。作业在第 10 分钟被清理，这些文件还在共享存储上。
+- **`fr_trace` 里没有 NCCL 的记录。** 落盘时不带后端参数，取到的是默认的 gloo。要 NCCL 的，就在作业还活着时访问 `/fr_dump_file?backend=nccl2`，让每个 rank 各写一份。可以写进发现停住后自动跑的脚本里。
 - **健康检查还会触发一次全体 dump。** 发现有 rank 不健康，前端就让所有 rank 各写一份 Flight Recorder 文件，掉队的也在内。但从判定超时到退出只有约 15 s，60 s 一轮可能赶不上，所以主要靠上面的定期文件；想提高赶上的机会，把 `dump_interval` 调到 15 s 以内。
 - **代价**：每一轮都要取全部 rank 的栈，间隔越短，开销和文件越多，要自己清理旧文件。
 - 以上是从 2.16.0 的源码读出来的，没有实测。它和调试服务一样是实验功能，没有鉴权。
@@ -472,7 +473,10 @@ timeout 是检测器，不是原因。把它调到 2 小时，只会让 64 张�
 - **掉队的 rank 自己**：没有未完成的 work 就没有超时，也没有日志。
 - **watchdog 自己卡住**：它每轮要调 `cudaEventQuery` 和 `ncclCommGetAsyncError`，驱动或 NCCL 出问题时这两个调用可能不返回。没有另一条线程盯着它，这个进程既不报错也不退出。
 
-所以生产环境要在作业层面再加一道与 c10d 无关的检查，最简单的是"连续 N 分钟 step 没有前进，就先取一遍全体的栈，再重启作业"。这个 N 应当小于 `timeout`，这样取现场时掉队的 rank 还活着。
+所以生产环境要在作业层面再加一道与 c10d 无关的检查，最简单的是「连续 N 分钟 step 没有前进，就取一遍全体的栈和 Flight Recorder 记录」。取现场和重启是两件事，时机不同：
+
+- **取现场要早于 `timeout`**：这时掉队的 rank 还活着，栈取得到。
+- **重启要晚于 `timeout`**：留够写文件的时间，让超时的 rank 先把记录写完再退出。重启得更早，自动 dump 一份也不会有。
 
 ### 4. 回答核心问题
 

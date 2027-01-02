@@ -270,14 +270,14 @@ Table: vllm:* 指标分组
 
 各指标在线上怎样读、怎样定告警，见[《线上调优》](/tuning-from-symptoms-to-parameters.html#五上线以后看什么)。
 
-**训练框架没有统一的指标规范。**平台把训练进程当黑盒，只约定一组它必须暴露的指标，由训练脚本用 `prometheus_client` 暴露，或写本地 JSONL 由节点上的 sidecar 转换。本篇约定的最小集合（名字是自定的）：
+**训练框架没有统一的指标规范。**平台把训练进程当黑盒，只约定一组它必须暴露的指标，由训练脚本用 `prometheus_client` 暴露，或写本地 JSONL 由节点上的 sidecar 转换。本篇约定的最小集合如下。名字是自定的，step 时间、计算时间和最近一步的时刻与[《长时间训练》](/long-running-training-observability-and-operations.html)同名，那里用 `run` 标签，这里用平台的 `job`：
 
 | 指标 | 类型 | 用来看什么 |
 |---|---|---|
-| `train_step_seconds{job,rank}` | gauge | 最近一步的耗时 |
-| `train_compute_seconds{job,rank}` | gauge | 最近一步里不含通信等待的计算时间，找慢 rank 用 |
+| `train_step_time_s{job,rank}` | gauge | 最近一步的耗时 |
+| `train_compute_time_s{job,rank}` | gauge | 最近一步里不含通信等待的计算时间，找慢 rank 用 |
 | `train_step_total{job,rank}` | counter | 进度 |
-| `train_last_step_timestamp_seconds{job}` | gauge | 发现停住 |
+| `train_last_step_completed_timestamp_seconds{job}` | gauge | 发现停住 |
 | `train_loss{job}`、`train_tokens_per_second{job}` | gauge | 训练是否正常 |
 | `train_ckpt_seconds{job,phase}` | gauge | 保存与加载 checkpoint 的耗时 |
 | `train_comm_wait_ratio{job}` | gauge | 通信等待占一步的比例 |
@@ -438,7 +438,7 @@ Table: 任务级 GPU 时间线的几种形态
 
 ### 2. 哪个 rank 在拖：比计算时间，不比 step 时间
 
-同步训练里，每一步都要等最慢的 rank。所以 rank 17 一慢，**所有 rank 的 step 时间会一起变长**，看 `train_step_seconds` 只知道任务变慢了，看不出是谁。要比的是不含通信等待的那一段：
+同步训练里，每一步都要等最慢的 rank。所以 rank 17 一慢，**所有 rank 的 step 时间会一起变长**，看 `train_step_time_s` 只知道任务变慢了，看不出是谁。要比的是不含通信等待的那一段：
 
 | | 自己计算 | 等其他 rank | 这一步合计 |
 |---|---|---|---|
@@ -447,13 +447,13 @@ Table: 任务级 GPU 时间线的几种形态
 
 Table: 一个慢 rank 的一步（假设的数字）：step 时间相同，计算时间才分得出来
 
-训练进程按[第二章第 7 节](#7-引擎层vllm-与训练框架)的约定暴露 `train_compute_seconds{job,rank}`，两条查询就够了：
+训练进程按[第二章第 7 节](#7-引擎层vllm-与训练框架)的约定暴露 `train_compute_time_s{job,rank}`，两条查询就够了：
 
 ```text title="找慢 rank 的 PromQL"
 # 有没有 rank 在拖：最慢的比中位数高 20% 以上
-max(train_compute_seconds{job="x"}) / quantile(0.5, train_compute_seconds{job="x"}) > 1.2
+max(train_compute_time_s{job="x"}) / quantile(0.5, train_compute_time_s{job="x"}) > 1.2
 # 是谁
-topk(3, train_compute_seconds{job="x"})
+topk(3, train_compute_time_s{job="x"})
 ```
 
 计时要等 GPU 真正做完：用 CUDA event 记时间，或者在通信之前同步一次，否则量到的只是提交 kernel 的时间。框架把通信和反向叠在一起、拆不出计算时间时，反过来看等待时间：**等得最少的那个 rank，就是别人在等的那个**。
@@ -659,7 +659,7 @@ trace 的采样率要低（1%–5%）——每个请求一个 span 树的存储�
 
 [第八章](#2-记录规则与告警)的告警规则按这个分级写。
 
-**NCCL** 的错误在训练进程的 stderr 里：`NCCL WARN` 后接 `Cuda failure` / `unhandled system error` / `Socket ... connect failed`，以及 PyTorch watchdog 的 `Watchdog caught collective operation timeout`。它们在指标上表现为 `train_last_step_timestamp_seconds` 停止前进（hang）或任务重启计数增加，但日志里的那行才说明**哪个 rank、哪条链路**。采集方式同上，正则匹配 `NCCL WARN` 与 `Watchdog caught`，标签带 `job`、`pod`（即 rank 的位置），告警按 job 聚合抑制——一次 hang 会让全部 rank 同时报超时，不要发 32 条。
+**NCCL** 的错误在训练进程的 stderr 里：`NCCL WARN` 后接 `Cuda failure` / `unhandled system error` / `Socket ... connect failed`，以及 PyTorch watchdog 的 `Watchdog caught collective operation timeout`。它们在指标上表现为 `train_last_step_completed_timestamp_seconds` 停止前进（hang）或任务重启计数增加，但日志里的那行才说明**哪个 rank、哪条链路**。采集方式同上，正则匹配 `NCCL WARN` 与 `Watchdog caught`，标签带 `job`、`pod`（即 rank 的位置），告警按 job 聚合抑制——一次 hang 会让全部 rank 同时报超时，不要发 32 条。
 
 日志管线还承担**按租户的精确计费**。当租户数超过 EPP 指标的基数上限、或者需要按请求逐条对账时，网关的访问日志（每请求一行，含租户、模型、输入 / 输出 token 数、状态、耗时）进对象存储，成本核算从日志聚合而不是从 Prometheus 拉。指标看趋势，日志用来算账。
 
@@ -991,11 +991,11 @@ Table: 其余常用指标速查
 
    </details>
 
-4. 一个 32 卡训练任务的 step 从 4.8 秒变成 6 秒，32 个 rank 的 `train_step_seconds` 都是 6 秒。怎样找出是哪个 rank？
+4. 一个 32 卡训练任务的 step 从 4.8 秒变成 6 秒，32 个 rank 的 `train_step_time_s` 都是 6 秒。怎样找出是哪个 rank？
 
    <details markdown="1"><summary>答案</summary>
 
-   同步训练里大家一起等最慢的，step 时间都一样，比不出来。要比不含通信等待的计算时间 `train_compute_seconds`，最长的就是它；拆不出计算时间时反过来看，等得最少的那个 rank 就是别人在等的。找到之后用 `rank → pod → 卡` 看它的时钟、PCIe 重放和 XID。
+   同步训练里大家一起等最慢的，step 时间都一样，比不出来。要比不含通信等待的计算时间 `train_compute_time_s`，最长的就是它；拆不出计算时间时反过来看，等得最少的那个 rank 就是别人在等的。找到之后用 `rank → pod → 卡` 看它的时钟、PCIe 重放和 XID。
 
    </details>
 

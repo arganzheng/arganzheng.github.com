@@ -5,7 +5,7 @@ title: "高效推理与压缩（05）：KV cache 压缩：量化、驱逐与稀�
 subtitle: "KV Cache Compression: Quantization, Eviction and Sparse Attention"
 tags: [AI, LLM, Inference, KV Cache, Long Context]
 catalog: true
-updated: 2026-12-29
+updated: 2027-01-02
 date: 2026-04-25
 ---
 
@@ -108,7 +108,7 @@ Table: 本文的章节安排
 
 KV 量化的第一个事实（Liu 等 2024 KIVI 的分析；Hooper 等 2024 KVQuant 独立发现）：**key 有固定通道的离群值，value 没有**。
 
-key 是 $$W_K$$ 作用在 hidden state 上的结果（再经过 RoPE）。hidden state 有通道级离群（[《量化感知训练、低比特与量化模型的评测》](/quantization-aware-training-low-bit-and-evaluating-quantized-models.html)讲的 LayerNorm γ 放大的维度），$$W_K$$ 是线性的，这些离群传到 key 的某些通道上——对所有 token 都在同样的通道，幅度是其他通道的几十倍。RoPE 是逐对维度的旋转，不改变每对维度的范数，所以离群保留在原来的维度对上（只是在对内旋转）。
+key 是 $$W_K$$ 作用在 hidden state 上的结果（再经过 RoPE）。hidden state 有通道级离群（[《训练后量化》](/post-training-quantization-gptq-awq-and-rotation.html#1-离群值的来源)讲的 LayerNorm γ 放大的维度），$$W_K$$ 是线性的，这些离群传到 key 的某些通道上——对所有 token 都在同样的通道，幅度是其他通道的几十倍。RoPE 是逐对维度的旋转，不改变每对维度的范数，所以离群保留在原来的维度对上（只是在对内旋转）。
 
 value 是 $$W_V$$ 作用在同一个 hidden state 上，理论上也会继承离群——但实证上 value 的分布在通道间接近均匀，没有系统性离群通道。一个解释是训练动力学：value 直接乘 attention 权重后求和进入输出，离群的 value 通道会主导输出、被后面的层"惩罚"；而 key 只参与点积打分，离群通道在点积里被 query 的对应通道"选择"（query 的这些通道小或大决定关注与否），是 attention 实现"关注特定位置"的机制之一。
 
@@ -159,7 +159,7 @@ INT2 只有 4 个级别，即使 per-channel，key 的量化误差也很大。KI
 
 《现代 LLM 结构》的[《长上下文的成本与结构手段》](/long-context-cost-and-structural-remedies.html)介绍了现象：LLM 对序列的**第一个 token** 分配了不成比例的注意力（常常 30–50%），无论它的内容是什么。StreamingLLM（Xiao 等 2023）发现只要保留这几个 sink token 的 KV 加一个最近窗口，模型就能在无限长的流上生成而不崩；丢掉 sink 则立即崩掉。
 
-成因（Xiao 等的解释，后续 Sun 等 2024 的 massive activations 分析补充）：softmax 强制 attention 权重之和为 1，但很多 head 在很多位置**不需要关注任何东西**（当前 token 的信息足够，或这个 head 负责的模式没出现）。模型需要一个"垃圾桶"位置吸收多余的注意力——第一个 token 是最方便的选择，因为它对所有位置都可见（因果掩码下唯一对全序列可见的位置）。模型学会在第一个 token 的隐状态上产生 massive activation（[《量化感知训练、低比特与量化模型的评测》](/quantization-aware-training-low-bit-and-evaluating-quantized-models.html)讲的数千量级的值），让它的 key 与所有 query 的点积都大——成为 sink。sink 的 value 通常接近零向量，所以关注它等于"不加东西"。
+成因（Xiao 等的解释，后续 Sun 等 2024 的 massive activations 分析补充）：softmax 强制 attention 权重之和为 1，但很多 head 在很多位置**不需要关注任何东西**（当前 token 的信息足够，或这个 head 负责的模式没出现）。模型需要一个"垃圾桶"位置吸收多余的注意力——第一个 token 是最方便的选择，因为它对所有位置都可见（因果掩码下唯一对全序列可见的位置）。模型学会在第一个 token 的隐状态上产生 massive activation（[《训练后量化》](/post-training-quantization-gptq-awq-and-rotation.html#1-离群值的来源)讲的数千量级的值），让它的 key 与所有 query 的点积都大——成为 sink。sink 的 value 通常接近零向量，所以关注它等于"不加东西"。
 
 由这个成因可以解释：
 
