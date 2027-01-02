@@ -4,7 +4,7 @@ series: deep-dive-into-vllm
 title: 大模型推理系统揭秘（13）：输出形态的扩展：采样参数与结构化输出
 tags: [AI, AI-Infra, Inference]
 catalog: true
-updated: 2026-12-29
+updated: 2027-01-02
 date: 2026-07-07
 ---
 
@@ -127,10 +127,10 @@ flowchart TB
 **说明**：
 
 - **API 进程先校验再选后端**（[第二章第 1 节](#1-从请求到张量参数经过哪几层)、[第四章第 1 节](#1-约束在哪里生效四个位置)）：这一层拦掉的是参数本身不合法的请求；它也是 `tool_choice` 变成结构化输出约束的地方，所以[《从 token 到响应》第六章](/tokens-to-response-output-parsing.html#六格式写坏了怎么办)讲的解析和第四章的约束在这里就已经相遇。
-- **调度器进程编译一次、每步一张掩码**（[第四章](#四结构化输出每步一张掩码)）：结构化输出的代价几乎全在这里。编译是几十到几百毫秒，直接加在 TTFT 上；每步填掩码是调度器进程的 CPU 工作。GPU 侧只多一个打掩码的 kernel。
-- **Worker 按槽位保存参数和状态**（[第二章第 1 节](#1-从请求到张量参数经过哪几层)、[第三章第 1 节](#1-固定槽位状态不跟着-batch-的行走)）：请求在 batch 里的行每步都可能变，槽位不变，所以请求增删时不用搬状态。penalties 是本篇唯一真正花显存的东西。
-- **Sampler 的流水线**（[第二章第 2 节](#2-sampler-的流水线)）：先改 logits，再缩放和截断，最后加噪声取最大。某一步没有请求用到，就整步跳过。
-- **API 进程切成三个字段**（[《从 token 到响应》](/tokens-to-response-output-parsing.html)）：这一步不碰 token，只决定客户端看到的结构。它和前面两类要求的关系是「约束在前、解析在后」，两端的格式必须对上。
+- **调度器进程编译一次、每步一张掩码**（[第四章](#四结构化输出每步一张掩码)）：结构化输出的代价几乎全在这里：编译几十到几百毫秒，直接加在 TTFT 上。GPU 侧只多一个打掩码的 kernel。
+- **Worker 按槽位保存参数和状态**（[第二章第 1 节](#1-从请求到张量参数经过哪几层)、[第三章第 1 节](#1-固定槽位状态不跟着-batch-的行走)）：penalties 的计数表是本篇唯一真正花显存的东西。
+- **Sampler 的流水线**（[第二章第 2 节](#2-sampler-的流水线)）：某一步没有请求用到，就整步跳过。
+- **API 进程切成三个字段**（[《从 token 到响应》](/tokens-to-response-output-parsing.html)）：约束按哪种格式写，解析就要按哪种格式读，两端对不上，合法的输出也会切错。
 
 ### 4. 各模块要做什么
 
@@ -169,7 +169,7 @@ Table: 两类要求在各模块里的处理与新增的状态
 |---|---|---|
 | 二 | 采样参数（约定 ①） | 参数从请求到张量<br/>Sampler 的流水线<br/>一次 kernel 处理不同参数的多行<br/>seed 与 logprobs |
 | 三 | 依赖历史输出的处理（约定 ②） | 固定槽位<br/>penalties 的计数表<br/>`min_tokens`、`bad_words` 与 thinking budget<br/>LogitsProcessor 接口与自定义处理器<br/>各参数的成本 |
-| 四 | 结构化输出（约定 ③） | 约束生效的四个位置<br/>后端抽象<br/>bitmask 的生成与应用<br/>reasoning 模式下的跳过<br/>同时设置 `min_tokens`<br/>代价 |
+| 四 | 结构化输出（约定 ③） | 约束生效的四个位置<br/>同步、异步调度下各在什么时候填掩码<br/>后端抽象<br/>bitmask 的生成与应用<br/>reasoning 模式下的跳过<br/>同时设置 `min_tokens`<br/>代价 |
 | 五 | 与投机解码同时开启 | 采样参数按行展开<br/>bitmask 每个位置一行<br/>一步之内的顺序 |
 | 六 | 多卡与 PD 分离 | TP：每个 rank 都采样，或按请求分给各 rank<br/>PP：末 stage 采样再广播<br/>`external_launcher` 与 DP<br/>PD：grammar 在两侧各编译一次 |
 | 七 | 本文小结 |  |
@@ -305,7 +305,16 @@ r0 是 greedy，带 `logit_bias`；r1 设了 `temperature=0.8, top_k=3, top_p=0.
 - 没有请求显式设了 `seed`；
 - 没有请求要「处理之后」的 logprobs。
 
-只要有一个请求不满足，整批这一步就改走自带的 kernel。
+只要有一个请求不满足，整批这一步就改走自带的 kernel。代入一批 64 个请求：
+
+| 这一批 | 走哪条 | 原因 |
+|---|---|---|
+| 64 个都设了 `top_p=0.9` | FlashInfer | 条件都满足 |
+| 其中 1 个换成 greedy | 自带的 kernel，整批 64 个 | 有 greedy 请求 |
+| 其中 1 个带了 `seed` | 自带的 kernel，整批 64 个 | FlashInfer 不用请求自己的 seed |
+| 64 个都没设 top-k、top-p | 不过滤，直接加噪声取最大 | 没有要过滤的 |
+
+Table: 同一批请求里改一个参数，整批走哪条实现
 
 ### 4. 抽样：加噪声取最大
 
@@ -359,6 +368,8 @@ t0 的 logit 更大，但 t2 这次的噪声也更大，反超了。换一组随
 ### 1. 固定槽位：状态不跟着 batch 的行走
 
 #### 1.1 哪些状态按槽位存
+
+这里的槽位就是[《GPU 执行（上）》](/gpu-execution-kernels-and-graphs.html#21-每个请求固定占一个-slot)里的 slot：那里存的是已算 token 数和 block 编号，这里看和采样有关的那部分。
 
 每个请求进入 Worker 时领一个槽位编号，用到结束再还回去。槽位总数等于 `max_num_seqs`。按槽位索引的状态有：
 
@@ -538,9 +549,9 @@ JSON schema 编译成 grammar 可能要几十到几百毫秒，甚至更久，�
 - 调度器每步在 `_handle_blocked_waiting_request()` 里看一眼编译好了没有，不等待。好了就把请求放回 `WAITING`；
 - 编译抛异常的请求单独失败，不影响别的请求。
 
-代价是这个请求的 TTFT 多了一段编译时间；收益是其他请求完全不受影响。`external_launcher` 模式是例外，要退回同步编译（见第六章第 3 节）。
+代价是这个请求的 TTFT 多了一段编译时间；收益是编译期间其他请求不受影响。编译完以后，每一步的掩码仍可能拖慢同一批的其他请求，见本节 1.3 和 1.4。`external_launcher` 模式是例外，要退回同步编译（见第六章第 3 节）。
 
-#### 1.3 填 bitmask 与 forward 重叠
+#### 1.3 同步调度：forward 发出去，再填掩码
 
 掩码只要在采样之前就绪，不需要在 forward 之前就绪。所以第 ③ 步里先把 forward 发出去，再填掩码，见 `EngineCore.step()`（`vllm/v1/engine/core.py`）：
 
@@ -553,7 +564,7 @@ if model_output is None:
     model_output = self.model_executor.sample_tokens(grammar_output)            # 掩码在采样前才送到 worker
 ```
 
-这是 `execute_model` 和 `sample_tokens` 拆成两个 RPC 的原因之一。
+`execute_model` 和 `sample_tokens` 拆成两个 RPC，就是为了留出这段空档（[《GPU 执行（上）》](/gpu-execution-kernels-and-graphs.html#三异步调度gpu-算这一步时cpu-排好下一步)讲过这两次调用）。
 
 ![GPU worker 与 CPU 调度器的两条时间线](/img/in-post/decoding-extensions-bitmask-timelines.svg)
 
@@ -562,7 +573,24 @@ if model_output is None:
 - 正常情况：填 bitmask 比 forward 短，被完全遮住，GPU 不多等。
 - 异常情况：请求多、K 大、或每步只有几 ms 时，填 bitmask 比 forward 长，GPU 在 idle 段空转等 RPC 2。请求超过 128 个（`fill_bitmask_parallel_threshold`）时，vLLM 改用多个线程并行填；开了投机解码就不能并行，所以 K 大时帮不上忙。
 
-**异步调度**下还多一处等待。引擎会在上一步的结果回来之前就发出下一步的 forward，但掩码取决于上一步采出的 token。所以批里有这样的请求时，`step_with_batch_queue()` 照常发 forward，把 `sample_tokens` 推迟到上一步的结果处理完、FSM 推进之后再发。
+#### 1.4 异步调度（默认）：等上一步的 token 回来才能填
+
+vLLM 默认开异步调度：第 N 步还在算，第 N + 1 步就已经排好、发出去了。没有结构化请求时，forward 和采样一起发，GPU 一步接一步。有结构化请求时，第 N + 1 步的掩码取决于第 N 步采出的 token，而这时它还没回来：
+
+![异步调度下三种情况的时间线：没有结构化请求、掩码填得完、掩码填不完](/img/in-post/output-shapes-async-bitmask-timeline.svg)
+
+对应 `step_with_batch_queue()` 里的顺序：
+
+1. **照常发 forward**。forward 只需要上一步的 token 作输入，它已经在 GPU 上；
+2. **采样先记着**。批里有结构化请求的 token 还没回来，调度器就置 `pending_structured_output_tokens`，这一步存进 `deferred_step`，不发 `sample_tokens`；
+3. **第 N 步的结果回来**，`update_from_output()` 用 `accept_tokens()` 推进 FSM；
+4. **按新状态填掩码**，再发 `sample_tokens`。
+
+**说明**：
+
+- **留给 CPU 的时间变短了**。同步调度时，填掩码可以用满整段 forward；这里取回结果、推进、填掩码、发出都要塞进第 N + 1 步的 forward 里。
+- **推迟的是整批**。标志是一批一个，64 个请求里只有 1 个要 JSON，另外 63 个的采样也一起推迟。
+- **推迟期间不排新的一步**。Worker 要先收到这一步的 `sample_tokens`，才能接下一步。
 
 ### 2. 后端抽象
 
@@ -588,6 +616,9 @@ class StructuredOutputGrammar(ABC):                 # 请求级，一个请求�
 - **引擎参数** `--structured-outputs-config` 里的 `backend` 默认是 `auto`。改成某个具体的后端，全部请求就都用它，不支持的 schema 直接报错；
 - **`auto` 时按请求选**：先试 xgrammar，它不支持就换 guidance；guidance 也不支持（schema 里有它不支持的特性，或用的是非 Tekken 的 Mistral tokenizer），再换 outlines；
 - **选择发生在 API 进程**，结果写进请求的 `_backend` 字段。引擎侧按这个字段取后端，第一次用到时才创建。所以同一个引擎里，不同请求可以用不同的后端。
+
+> [!NOTE] 一个例外：Mistral 的 Lark 语法直接用 guidance
+> 用 Tekken tokenizer 的 Mistral 模型，约束是 Lark 写法的 `grammar` 时（包括 Mistral 的工具解析器自动生成的），`auto` 不试 xgrammar，直接选 guidance。xgrammar 后端没有为 Mistral tokenizer 声明特殊 token，正则里的 `.` 可能匹配到 `[TOOL_CALLS]` 这样的标记。
 
 `validate_tokens()` / `rollback()` 不是 grammar 库的常规接口，它们是为投机解码加的（第五章第 2 节）。
 
@@ -672,6 +703,7 @@ vLLM 的处理是**语法优先**：`logit_bias` 那个 kernel 在屏蔽停止 t
 | grammar 编译 | 简单 regex / choice：毫秒级；复杂 JSON schema：几十到几百毫秒，极端情况秒级 | 该请求的 TTFT | 请求进入时，异步 |
 | bitmask 分配 | `max_num_seqs × (1+K) × 16 KB`；1024 个槽位、K = 3 时约 64 MB | 调度器进程的内存，Worker 的显存各一份 | 一次 |
 | 每步填充 | 每请求每位置一次 `fill_bitmask`（数十微秒量级），投机下再加最多 K 次 `accept_tokens` 和 1 次 `rollback` | 调度器进程 CPU，与 forward 重叠 | 每步 |
+| 异步调度下推迟采样 | 推进加填充比 forward 长多少，GPU 就空等多少 | 整批请求，包括没用结构化输出的 | 每步 |
 | 每步传输 | `请求数 × (1+K) × 16 KB`，序列化 + 拷到 GPU | IPC 与 PCIe | 每步 |
 | 每步掩码 | 一个 GPU kernel，只改结构化请求的行 | GPU | 每步 |
 | FSM 推进 | `accept_tokens()`，微秒级 | 调度器进程 | 每步之后 |
@@ -732,11 +764,13 @@ Table: 结构化输出的代价
 
 grammar 是 `{"n": <整数>}`，请求已经输出了 `{"n":`，draft 是 `[4, 2, }]`（K=3）：
 
-![FSM 状态与掩码行的对应（K=3）](/img/in-post/decoding-extensions-fsm-bitmask-rows.svg)
-
-四行掩码分别对应四个不同的 FSM 状态，这就是「每个位置一行」的含义。这一路推进全是**假设** draft 会被接受得出的，所以最后必须 `rollback` 回 S0，等拒绝采样给出真正接受了几个，再由调度器推进一次。
-
 {% include anim.html name="output-shapes-sampling-and-structured-output-spec-bitmask-steps" title="沿 draft 逐行填 bitmask、rollback、再按实际输出推进的逐步演示（一个请求、K = 3，只画 6 个 token 列）" %}
+
+**说明**：
+
+- **四行掩码对应四个不同的 FSM 状态**，这就是「每个位置一行」的含义。S0、S1、S2 下各填 `d1`、`d2`、`d3` 那个位置的行，S3 填 bonus 行；
+- **S3 还没有终止**：`}` 之后 grammar 只允许 EOS，所以 bonus 行只有 EOS 是 1；
+- **最后要退回 S0**。这一路推进全是**假设** draft 会被接受得出的，所以最后必须 `rollback` 回 S0，等拒绝采样给出真正接受了几个，再由调度器推进一次。
 
 如果 draft 换成 `[4, x, }]`，x 不合法，两种调度方式填的行数不同：
 
@@ -764,17 +798,51 @@ Table: 第 2 个 draft 不合法时的四行掩码
 
 ![结构化输出、投机解码与 penalties 同时开启时一步之内的顺序](/img/in-post/decoding-extensions-one-step-order.svg)
 
-③ 里的处理流程展开是：
+**① `Scheduler.schedule()`，CPU**
 
-- **所有行走同一条链**：`logit_bias → penalties → bad_words → 自定义处理器 → thinking budget → 温度 → min_p → top_k / top_p`；
-- **`rejection_sample()` 逐个位置验证**：前面的位置都接受了才轮到下一个，第一个被拒绝的位置采一个 recovered token，全部接受则再采一个 bonus；
-- **采样一结束就猜下一步的 draft**：`speculator.propose()` 用这一步的 hidden states 和刚采出的 token 往下猜。
+1. `num_new_tokens = 1 + K`，预算不够则截断 K；
+2. `allocate_slots(..., num_lookahead_tokens=K)`，为 draft 预留槽位；
+3. 只调度 grammar 已就绪的结构化请求；
+4. 发 RPC 1：`execute_model(non_block)`，拿到 future，不等 GPU。
+
+**② `Scheduler.get_grammar_bitmask()`，CPU，GPU 同时在 forward**
+
+1. 对每个请求沿 draft 推进 FSM，`fill_bitmask` 共 1 + K 次，再 `rollback(K)`；
+2. 得到 `GrammarOutput(request_ids, bitmask)`；
+3. GPU 这边，forward 算出 `num_reqs × (1 + K)` 个位置的 logits；
+4. `future.result()` 等 forward 结束，发 RPC 2：`sample_tokens(grammar_output)`。
+
+**③ `GPUModelRunner.sample_tokens()`，GPU**
+
+1. `apply_grammar_bitmask(logits)`：不合法的 token 置 `-inf`；
+2. `RejectionSampler` 让所有行走同一条链：`logit_bias → penalties → bad_words → 自定义处理器 → thinking budget → 温度 → min_p → top_k / top_p`；
+3. `rejection_sample()` 逐个位置验证，得到 `[batch, K + 1]`：前面的位置都接受了才轮到下一个，第一个被拒绝的位置采一个 recovered token，全部接受则再采一个 bonus；
+4. `speculator.propose()` 用这一步的 hidden states 和刚采出的 token，猜下一步的 draft；
+5. 返回 `ModelRunnerOutput`，里面有 `sampled_token_ids`，不含 draft。
+
+**④ `Scheduler.update_from_output()`，CPU**
+
+1. `num_computed_tokens -= num_rejected`，被拒绝的 draft 的 KV 作废；
+2. `SpecDecodingStats.observe_draft()` 记录接受率；
+3. `grammar.accept_tokens(new_tokens)`，FSM 真正推进；
+4. `post_step()` 另外取回 draft，用 `trim_spec_tokens()` 过滤；
+5. 回到 ①，进入下一步。
 
 **说明**：
 
 1. 掩码在最前（③ 的第一步），所以后面所有处理步骤和拒绝采样看到的都是去掉非法 token 之后的分布；
-2. draft 在采样之后立刻产生（③ 的最后一步），但不随采样结果返回。④ 之后，引擎在 `post_step()` 里另外取回 draft，用 `trim_spec_tokens()` 过滤，才成为下一步的输入。这是同步调度的做法，异步调度见[第 2.1 节](#21-draft-先过一遍-grammar)；
+2. draft 在采样之后立刻产生（③ 的最后一步），但不随采样结果返回。④ 之后，引擎在 `post_step()` 里另外取回 draft，用 `trim_spec_tokens()` 过滤，才成为下一步的输入；
 3. FSM 的真正推进只发生在 ④ 的 `accept_tokens()`；② 里为填掩码做的推进全部 `rollback`。
+
+上面是同步调度。异步调度（默认）有三处不同：
+
+| | 同步调度 | 异步调度 |
+|---|---|---|
+| draft 何时取回 | ④ 之后，`post_step()` 里取，再排下一步 | 下一步已经先排好了，位置按 K 个留着；填掩码之前才拿到真正的 draft |
+| 不合法的 draft | 截短，只多留一个 | 不能截，不够的位置补 `-1`（[本章第 2 节](#21-draft-先过一遍-grammar)） |
+| 掩码何时填 | 这一步的 forward 期间 | 上一步的结果回来、FSM 推进之后，仍在这一步的 forward 期间（[第四章第 1 节](#14-异步调度默认等上一步的-token-回来才能填)） |
+
+Table: 同步与异步调度下，一步的顺序有哪些不同
 
 ## 六、多卡与 PD 分离
 

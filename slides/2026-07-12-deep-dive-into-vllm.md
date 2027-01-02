@@ -1108,7 +1108,7 @@ flowchart TB
 
 **长 prompt 不再拖慢正在生成的请求，代价是多一次交接**
 
-![一个 2050 token 的 prompt 到来时，三种做法的每步时间与 TTFT](/img/in-post/prefill-decode-disaggregation-interference-numbers.svg){: style="max-height: 440px"}
+![一个 2050 token 的 prompt 到来时，三种做法的每步时间与 TTFT](/img/in-post/prefill-decode-disaggregation-interference-numbers.svg){: style="max-height: 540px"}
 
 <aside class="notes" markdown="1">
 原文：[/prefill-decode-disaggregation.html#二为什么要拆分共置的干扰去不掉](/prefill-decode-disaggregation.html#二为什么要拆分共置的干扰去不掉)。64 个请求正在生成，每步 10.7 ms。整段共置：一步 98 ms，卡 1 次；每步最多读 512 个 token：29 ms，连续卡 4 次，新请求的 TTFT 126 ms；分离：D 始终 10.7 ms，新请求约 119 ms。拆开以后有三个设计问题：计算如何拆、状态如何交接、系统如何协同。
@@ -1121,7 +1121,7 @@ flowchart TB
 ![Prefill 与 Decode 分离下的 KV 传输、执行与资源干扰时间线](/img/in-post/prefill-decode-disaggregation-overlap-timelines.svg){: style="max-height: 400px"}
 
 <aside class="notes" markdown="1">
-原文：[/prefill-decode-disaggregation.html#5-传输优化拓扑粒度与计算通信重叠](/prefill-decode-disaggregation.html#5-传输优化拓扑粒度与计算通信重叠)。分离后 P、D 两侧仍各自管理本地计算与内存；Connector 管状态交接，外围编排连接请求与池级资源。2050 token 的 KV 是 641 MiB：8 个 rank 共用一张 400 Gb/s 网卡要 13.4 ms，各有一张要 1.7 ms。NIXL pull 做到的是图里上半部分的跨请求重叠。
+原文：[/prefill-decode-disaggregation.html#4-传输优化拓扑粒度与计算通信重叠](/prefill-decode-disaggregation.html#4-传输优化拓扑粒度与计算通信重叠)。分离后 P、D 两侧仍各自管理本地计算与内存；Connector 管状态交接，外围编排连接请求与池级资源。2050 token 的 KV 是 641 MiB：8 个 rank 共用一张 400 Gb/s 网卡要 13.4 ms，各有一张要 1.7 ms。NIXL pull 做到的是图里上半部分的跨请求重叠。
 </aside>
 
 <!-- v -->
@@ -1144,13 +1144,33 @@ flowchart TB
 原文：[/prefill-decode-disaggregation.html#3-容量配比p-的生产网络的搬运与-d-的消费](/prefill-decode-disaggregation.html#3-容量配比p-的生产网络的搬运与-d-的消费)。P 每 92 ms 算完一个 2050 token 的 prompt，每秒约 10.8 个，每个在每张卡上占 80 MiB。D 停住约 1 分钟占满 50 GiB，D 每秒只接 8 个不到 4 分钟占满（没有算租约回收）。vLLM 只提供指标、KV 事件和单实例的接纳上限，池级路由和背压由外部 Proxy / Router 负责。
 </aside>
 
+<!-- v -->
+
+### 限流不会让 D 变快，它决定积压停在哪里
+
+![D 每秒少接 2.8 个请求时，限流与不限流各把积压放在哪里](/img/in-post/prefill-decode-disaggregation-backpressure.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文：[/prefill-decode-disaggregation.html#42-背压要传到哪里](/prefill-decode-disaggregation.html#42-背压要传到哪里)。两种情况积压一样多。停在 P 的显存里，一个请求占 641 MiB，等过租约还要重算；停在 Proxy 里只是一段文本，还可以改派给别的 D。
+</aside>
+
+<!-- v -->
+
+### D 崩溃后：最该保存的是已生成的 token id
+
+![D 流出 300 个 token 后崩溃，整个重来、带着输出重算、从共享缓存恢复各要算多少](/img/in-post/prefill-decode-disaggregation-recovery-three-ways.svg){: style="max-height: 440px"}
+
+<aside class="notes" markdown="1">
+原文：[/prefill-decode-disaggregation.html#54-三类恢复策略](/prefill-decode-disaggregation.html#54-三类恢复策略)。prompt 2050 个 token，已流出 300 个。整个重来要一步一个重新生成；带着输出重算，是把它们当成 prompt 一次算完，快约 30 倍；从共享缓存恢复再快约 80 ms，代价是一直维护一份共享缓存。
+</aside>
+
 ---
 
 ## 11 · KV 分层与共享：显存放不下的 KV 去哪里
 
 **常驻、换出、丢弃重算：等得越久、上下文越长，换出越合算**
 
-![三种 KV 处理策略下 HBM 占用随时间的变化](/img/in-post/tiered-and-shared-kv-cache-strategies-hbm-timeline.svg){: style="max-height: 420px"}
+![三种 KV 处理策略下显存占用随时间的变化](/img/in-post/tiered-and-shared-kv-cache-strategies-hbm-timeline.svg){: style="max-height: 420px"}
 
 <aside class="notes" markdown="1">
 原文：[/tiered-and-shared-kv-cache.html](/tiered-and-shared-kv-cache.html)。vLLM 抢占时丢弃重算；前缀被驱逐时默认丢弃，打开 `--kv-offloading-size` 后 CPU 上有一份副本。对 vLLM 来说，等工具返回就是旧请求结束、新请求带着更长的前缀再来。
@@ -1171,6 +1191,16 @@ flowchart TB
 
 <aside class="notes" markdown="1">
 原文：[/tiered-and-shared-kv-cache.html#三取回还是重算每一层要多久](/tiered-and-shared-kv-cache.html#三取回还是重算每一层要多久)。Llama-3-70B，每 token 320 KiB，2000 token 约 655 MB，每卡约 82 MB。假设固定开销 5 ms，走 RDMA 要 131 个 token 以上才合算。
+</aside>
+
+<!-- v -->
+
+### CPU 这一层：查找表给行号，一行放一块
+
+![CPU 这一层的内存：查找表给出行号，共享内存一行一块，两个 Worker 各搬自己那一片](/img/in-post/tiered-and-shared-kv-cache-cpu-tier-memory.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文：[/tiered-and-shared-kv-cache.html#25-cpu-这一层在内存里长什么样](/tiered-and-shared-kv-cache.html#25-cpu-这一层在内存里长什么样)。查找表在 EngineCore 里，块哈希 → `ChunkStatus`；共享内存放在 `/dev/shm`，EngineCore 和 Worker 映射同一块，行内按 Worker 分片。正在搬的块 `ref_cnt` 大于 0，不能淘汰。CPU 的容量要比各卡显存里的 KV 池加起来大才有用。
 </aside>
 
 <!-- v -->
@@ -1307,6 +1337,16 @@ flowchart TB
 
 <aside class="notes" markdown="1">
 原文 /output-shapes-sampling-and-structured-output.html 第二章第 2 节，原文里这张图可以逐步播放。r0 greedy、`logit_bias` 给 t3 加 1.5：1 + 1.5 = 2.5 超过 t1 的 2，greedy 从 t1 变成 t3。r1 的 t2 扣 presence 0.5：2.4 → 1.9；温度 0.8 后 top-k = 3 砍掉 t1、t4、t5，top-p = 0.9 再砍 t3（t0 + t2 已到 0.926）；加上 Gumbel 噪声后 t2 是 3.11，超过 t0 的 2.70，抽到 t2。r0 温度为 0，不缩放也不加噪声，取最大就是 t3，得到 [3, 2]。logprobs 默认从原始 logits 上取。
+</aside>
+
+<!-- v -->
+
+### 异步调度：掩码要等上一步的 token 回来
+
+![异步调度下三种情况的时间线：没有结构化请求、掩码填得完、掩码填不完](/img/in-post/output-shapes-async-bitmask-timeline.svg){: style="max-height: 520px"}
+
+<aside class="notes" markdown="1">
+原文：[/output-shapes-sampling-and-structured-output.html#14-异步调度默认等上一步的-token-回来才能填](/output-shapes-sampling-and-structured-output.html#14-异步调度默认等上一步的-token-回来才能填)。forward 照常先发，采样推迟：取回上一步的 token、推进 FSM、填掩码，再发 `sample_tokens`。推迟的是整批，64 个请求里 1 个要 JSON，另外 63 个也一起等。
 </aside>
 
 <!-- v -->
@@ -1557,6 +1597,16 @@ flowchart LR
 
 <aside class="notes" markdown="1">
 原文 /vllm-vs-sglang.html 五.2，原文里这张图可以逐步播放。page_size = 1、12 个槽：r1 = a b c d e 未命中，分到槽 1–5 和第 4 行，prefill 后插进树（lock_ref 1）；r2 = a b c x y 命中 3 个，`_split_node` 切成 a b c 与 d e，上锁让 a b c 的 lock_ref 变 2，只为 x y 要槽 6、7，第 3 行前 3 列抄槽 1–3；r1 结束，d e 的 lock_ref 降到 0；r3 = p q r s t u 要 6 个槽、空闲只有 5 个，驱逐唯一的无锁叶子 d e，槽 4、5 接到空闲列表尾部，r3 分到槽 8–12 和 4，复用第 4 行。
+</aside>
+
+<!-- v -->
+
+### KV 不够时：vLLM 抢占，SGLang 撤回
+
+![12 个请求占满 KV 池：vLLM 弹出最晚来的 r12，SGLang 撤回输入最长、生成最少的 r11，并把 ratio 重新估计成 0.60](/img/in-post/vllm-vs-sglang-preempt-vs-retract.svg){: style="max-height: 500px"}
+
+<aside class="notes" markdown="1">
+原文：[/vllm-vs-sglang.html#3-抢占-vs-撤回](/vllm-vs-sglang.html#3-抢占-vs-撤回)。vLLM 分不到块时从 `running` 尾部弹一个再试；SGLang 组 batch 前先检查整批，按「输出短、输入长的先退」排序，退到够用为止，并重新估计 `new_token_ratio`，下一次少收几个。
 </aside>
 
 <!-- v -->

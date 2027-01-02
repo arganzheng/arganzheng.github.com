@@ -6,7 +6,7 @@ subtitle: "vLLM vs SGLang: One Request Through Two LLM Serving Systems"
 tags: [AI, AI-Infra, Inference, vLLM, SGLang]
 catalog: true
 date: 2026-07-11
-updated: 2026-12-29
+updated: 2027-01-02
 ---
 
 > **更新 @2026-12-26**：本文引用的是 vLLM v0.35.0（2026-12-08 发布）与 SGLang v1.0.1（2026-12-22 发布）。文章日期只表示阅读顺序，所以可能早于文中版本的发布日期。
@@ -30,33 +30,37 @@ updated: 2026-12-29
 
 ## 一、总览
 
-### 1. 本篇的主线：同一个请求的六个分叉点，以及每处差异归到哪一类
+### 1. 本篇的主线：同一个请求的八个分叉点，以及每处差异归到哪一类
 
 本篇不按功能清单比较，而是先交代两个项目各自的出发点，再让同一个请求沿前面各篇建立的那条路径走一遍，在每个分叉点并排看两套系统的选择，然后把每处差异归成三类之一。
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 460}}}%%
-%% 图：本篇主线：两个出发点，同一个请求的六个分叉点，以及每处差异的三种归因
+%% 图：本篇主线：两个出发点，同一个请求的八个分叉点，以及每处差异的三种归因
 flowchart TB
     C2["<b>两个出发点（第二章）</b><br/>• vLLM：KV 显存碎片 → PagedAttention<br/>• SGLang：LM 程序的前缀重复计算 → RadixAttention<br/>• 功能会师了，复用单位、调度看命中、状态归属的痕迹还在<br/>• 源码版本：vLLM v0.35.0、SGLang v1.0.1"]
-    subgraph FORK["同一个请求的六个分叉点（第三到十章）"]
+    subgraph FORK["同一个请求的八个分叉点（第三到十章）"]
         direction TB
         S1["<b>① 进程与边界（第三章）</b><br/>• vLLM：一个调度器指挥 N 个被动 worker，决策跨进程传<br/>• SGLang：每个 rank 一份调度器，与执行同进程，决策不传<br/>• 来源：出发点"]
         S2["<b>② 排哪条队列（第四章）</b><br/>• vLLM：一个 token 预算，running 先、waiting 后<br/>• SGLang：先试 prefill batch，否则 decode<br/>• SGLang 按预估的未来 KV 准入<br/>• 来源：出发点"]
         S3["<b>③ KV 存在哪张表（第五章）</b><br/>• vLLM：块为单位（默认 64 个 token）、哈希链定位、请求持块表<br/>• SGLang：token 槽为单位、基数树定位、矩阵记槽号<br/>• 来源：出发点"]
         S4["<b>④ GPU 上谁执行（第六章）</b><br/>• runner 与 worker 的位置不同<br/>• attention 后端与图捕获的配置方式不同<br/>• 来源：② 的推论"]
         S5["<b>⑤ 多卡怎么切（第七章）</b><br/>• 共同的那一组几乎一样<br/>• 分叉在 DeepSeek 式大规模 MoE 带来的那一组<br/>◦ vLLM：多个 EngineCore 组成 DP<br/>◦ SGLang：在一个 TP 组内划分 attention DP<br/>• 来源：① 的推论"]
-        OUTER["<b>⑥ 多实例与周边（第八到十章）</b><br/>• PD 分离与多级缓存（第八章）<br/>◦ vLLM：一个 KVConnector 抽象加多个实现，路由交给外部<br/>◦ SGLang：P / D 两套队列内置，网关原生路由<br/>◦ 多级缓存：vLLM 走 connector，SGLang 长在基数树上<br/>◦ 来源：定位<br/>• 解码的扩展（第九章）<br/>◦ 投机解码、结构化输出、LoRA、多模态按清单对照<br/>◦ 两边都有，差别在清单与默认值<br/>◦ 来源：时间差<br/>• API 与生态（第十章）<br/>◦ 入口、硬件、模型清单、指标<br/>◦ 网关的归属：外部项目还是随仓库发布<br/>◦ 来源：网关是定位，其余是时间差"]
+        S6["<b>⑥ PD 分离与多级缓存（第八章）</b><br/>• vLLM：一个 KVConnector 抽象加多个实现，路由交给外部<br/>• SGLang：P / D 两套队列内置，网关原生路由<br/>• 多级缓存：vLLM 走 connector，SGLang 长在基数树上<br/>• 来源：定位"]
+        S7["<b>⑦ 解码的扩展（第九章）</b><br/>• 投机解码、结构化输出、LoRA、多模态按清单对照<br/>• 两边都有，差别在清单与默认值<br/>• 来源：时间差"]
+        S8["<b>⑧ API 与生态（第十章）</b><br/>• 入口、硬件、模型清单、指标<br/>• 网关的归属：外部项目还是随仓库发布<br/>• 来源：网关是定位，其余是时间差"]
         S1 -- "进了调度器，先排队" --> S2
         S2 -- "排上了，KV 放在哪" --> S3
         S3 -- "表备好，交给 GPU" --> S4
         S4 -- "一张卡放不下" --> S5
-        S5 -- "再往外：多实例与周边" --> OUTER
+        S5 -- "一个实例不够" --> S6
+        S6 -- "能跑起来了，输出还要变花样" --> S7
+        S7 -- "最后看外面：谁来用它" --> S8
     end
     ATTR["<b>每处差异归成三类</b><br/>• 出发点：显存碎片 vs 前缀复用，痕迹改不掉（第二章）<br/>• 定位：执行层 vs 带编排，决定什么在仓库里<br/>• 时间差：两边都在补，下个版本可能就没了<br/>◦ 例：SGLang 的 jump-forward 到 v1.0 已经去掉"]
     CH["<b>怎么选：按工作负载（第十一章）</b><br/>• 先问负载的前缀复用率、上下文长度、是不是 MoE<br/>• 一张吞吐图里至少藏着七个变量，不能直接搬"]
     C2 -- "带着出发点，看同一个请求怎么走" --> S1
-    OUTER -- "六处分叉看完，给差异归类" --> ATTR
+    S8 -- "八处分叉看完，给差异归类" --> ATTR
     ATTR -- "只有出发点与定位进选型结论" --> CH
     classDef origin fill:#f5f5f5,stroke:#616161;
     classDef stage fill:#e3f2fd,stroke:#1565c0;
@@ -65,14 +69,14 @@ flowchart TB
     classDef pick fill:#e8f5e9,stroke:#2e7d32;
     class C2 origin;
     class S1,S2,S3,S4,S5 stage;
-    class OUTER outer;
+    class S6,S7,S8 outer;
     class ATTR attr;
     class CH pick;
 ```
 
 **说明**：
 
-- **两个出发点**（[第二章](#二两个出发点)）：vLLM 从显存碎片出发，SGLang 从前缀复用出发；功能后来大面积重叠，但块哈希表与基数树这两种数据结构没换，后面五处分叉里有几处要回到这里找原因。
+- **两个出发点**（[第二章](#二两个出发点)）：vLLM 从显存碎片出发，SGLang 从前缀复用出发；功能后来大面积重叠，但块哈希表与基数树这两种数据结构没换，后面的分叉里有几处要回到这里找原因。
 - **进程与边界**（[第三章](#三进程与边界请求从-http-到-gpu)）：这是全篇最底层的一处分叉，后面几处多半是它的推论。决策要不要跨进程传，决定了有没有「翻译层」这笔开销，也决定了调度器要不要保证确定性。
 - **排哪条队列**（[第四章](#四调度一个-token-预算-vs-两条队列)）：vLLM 不分阶段，KV 不够了再抢占；SGLang 分阶段，收请求时就按预估预留，不够时批量撤回并调整预估。长 prompt 和大量 decode 混在一起时，两种做法差得最多。
 - **KV 存在哪张表**（[第五章](#五kv-cache块哈希表-vs-基数树)）：块粒度与 token 粒度的差别直接决定了前缀命中的精度和索引的开销，[第五章第 3 节](#3-差异的后果)列出后果。
@@ -107,7 +111,7 @@ Table: 同一批对象在两套系统里的位置与后果
 
 ### 3. 同一个请求，vLLM 与 SGLang 各怎么走
 
-先看三个结论，再看逐项的对照表。
+三个结论先放在这里，后面各章逐项展开；全部维度的对照表在[第十二章](#1-逐项对照)。
 
 **1、出发点不同，功能面已经重叠。**
 
@@ -123,27 +127,6 @@ vLLM 的 Scheduler 和 KVCacheManager 在一个 EngineCore 进程里，调度结
 
 SGLang 为 DeepSeek 式的大规模 MoE 部署集成了一整套：DP attention、DeepEP、EPLB、两 batch 重叠、PD 分离、HiCache 三级缓存、Rust 写的 `sgl-router`。vLLM 对应的能力也都有，但路由和编排交给外部项目，KV 的传输与存储收在 `KVConnector` 一个抽象下面。
 
-| 维度 | vLLM v0.35.0 | SGLang v1.0.1 | 差异的来源 |
-|---|---|---|---|
-| 出发点 | PagedAttention：KV 显存碎片 → 块 | RadixAttention：LM 程序的前缀复用 → 树 | 出发点 |
-| 调度器份数 | 1 份（EngineCore 进程） | 每个 TP / PP rank 1 份（各 Scheduler 进程） | 出发点 |
-| 调度与执行的关系 | 跨进程：`SchedulerOutput` 经共享内存队列发给 `WorkerProc` | 同进程：`ScheduleBatch` → `TpModelWorker` → `ModelRunner` | 调度器份数的推论 |
-| 调度主循环 | 一个 token 预算，running 先、waiting 后，无 prefill / decode 阶段 | 先组 prefill batch，否则 decode；`PrefillAdder` 收请求时预留未来的 KV | 出发点 |
-| 显存不够时 | 抢占：弹出 `running` 尾部请求，置 `PREEMPTED` 回 waiting 重算 | 撤回：`retract_decode()` 按策略挑请求回 waiting，并重新估计 `new_token_ratio` | 调度主循环的推论 |
-| KV 复用结构 | 块哈希表 `BlockPool.cached_block_hash_to_block`，块粒度（默认 64 token），`ref_cnt` 保护 | 基数树 `UnifiedRadixCache`，token 粒度（`page_size` 默认 1，可按页对齐），`lock_ref` 保护 | 出发点 |
-| KV 物理布局 | 每层 `[num_blocks, block_size, …]`，请求持 block table | 每层 `[pool_size, …]` 的 token 槽；`req_to_token` 矩阵记每请求每 token 的槽号 | 出发点 |
-| CPU / GPU 重叠 | `async_scheduling`：无冲突选项时默认开 | overlap scheduler：默认开（`FutureMap` 按 `req_pool_idx` 中转上一轮的 token） | 已基本趋同 |
-| attention backend | `Platform` 选一个 | 按显卡型号选；prefill / decode 可分别指定 | 调度主循环的推论 |
-| CUDA Graph | `FULL_AND_PIECEWISE`，与 `torch.compile` 配合 | decode / prefill 分别配置，`full` / `breakable` / `disabled` | 调度主循环的推论 |
-| 多卡 | TP / PP / EP / DP，EPLB，DBO；DP 是多个 EngineCore | TP / PP / EP / DP，EPLB，TBO；另有在 TP 组内划分的 DP attention | DP 的位置是调度器份数的推论，其余是时间差 |
-| PD 分离 | `KVConnector` 抽象（NIXL / LMCache / Mooncake / …），proxy 由外部提供 | `disaggregation/` 内置 P / D 两套队列，网关原生路由 | 定位 |
-| 多级 KV 缓存 | 走 connector，仓库自带 CPU 卸载和分层存储 | 长在基数树上：host 内存 L2，`mem_cache/storage/` L3 | 出发点（挂在哪），能力已趋同 |
-| 解码的扩展 | 投机解码、结构化输出、LoRA、多模态都有 | 都有，另有前端 DSL | 时间差；DSL 来自出发点 |
-| 网关 | 独立仓库：vLLM Router（Rust），或 llm-d 等外部项目 | `sgl-router`（Rust）在同一仓库 | 定位 |
-| 硬件 | 内置平台 + 外部插件 | 内置平台 + 外部插件 | 时间差，机制已趋同 |
-
-Table: 两套系统的一句话对照
-
 ### 4. 本文的章节安排
 
 | 章 | 主题 | 内容 |
@@ -158,7 +141,7 @@ Table: 两套系统的一句话对照
 | 九 | 解码的扩展 | 投机解码、结构化输出、LoRA、多模态的清单对照 |
 | 十 | API 与生态 | 入口、网关、硬件、模型、可观测 |
 | 十一 | 怎么选 | benchmark 为什么不能直接搬；按工作负载的决策表 |
-| 十二 | 本文小结 | 一句话差别与方法的迁移 |
+| 十二 | 本文小结 | 逐项对照表，各归到哪类来源；四个月里哪些差异消失了 |
 | 十三 | 自测 | 5 道题 |
 
 Table: 本文的章节安排
@@ -332,7 +315,14 @@ Table: 一份决策与 N 份相同的决策
 
 > [!NOTE] Java 经验参照：复制状态机，但没有共识协议
 >
-> 「让每个节点各跑一份相同的逻辑、从而不必传播结果」是复制状态机的经典形状：同样的输入序列喂给同样的确定性状态机，各副本自然得到同样的状态。分布式系统里这套做法通常配一个共识协议来保证「输入序列真的相同」。这里**没有共识协议**——保证输入相同的办法是先把请求广播给所有 rank，之后就全靠「计算是确定的」这一条假设撑着。代价很具体：调度器里任何一处不确定性都会让 rank 之间分叉，而分叉的表现不是报错而是挂死（某些 rank 以为这一步要算 A，另一些以为算 B，集合通信对不上）。所以这条路上所有依赖本地状态的东西都要被排掉：时间、随机数、本地显存余量、哈希的随机化、字典遍历顺序。换成熟悉的说法：这相当于把一段逻辑同时跑在多个 JVM 上并要求结果逐位一致，而且没有任何校验机制告诉你哪一台算歪了。
+> 「每个节点各跑一份相同的逻辑，不用传结果」就是复制状态机：同样的输入序列，喂给同样的确定性状态机，各副本得到同样的状态。对照着看：
+>
+> - **相同处**：都要求输入相同、计算确定。
+> - **不同处**：分布式系统通常配一个共识协议，保证各副本的输入序列真的相同。这里**没有共识协议**，只是先把请求广播给所有 rank，之后全靠「计算是确定的」这条假设。
+> - **出错时的样子**：不报错，而是挂死。某些 rank 以为这一步算 A，另一些以为算 B，集合通信对不上。
+> - **要排掉的东西**：时间、随机数、本地显存余量、哈希的随机化、字典遍历顺序。
+>
+> 相当于把一段逻辑同时跑在多个 JVM 上，要求结果逐位一致，而且没有任何校验机制告诉你哪一台算歪了。
 
 #### 3.3 两边在互相靠近，但这个分法没有变
 
@@ -421,9 +411,9 @@ vLLM 收新请求只看输入放不放得下。SGLang 的 `PrefillAdder`（`mana
 - **已经在跑的请求**：每个预留 `(max_new_tokens − 已生成) × new_token_ratio`。大多数请求写不到上限就结束，所以乘一个小于 1 的比例。
 - **新请求**：输入加上完整的 `max_new_tokens`，不打折。
 
-**说明**：带 `ignore_eos=True` 的请求一定会写到上限，所以不打折，按 1.0 算。全部一次计入放不下时，SGLang 再按「剩余最少的先结束、结束就释放 KV」推演一遍，峰值放得下就收。压测常开 `ignore_eos`，这时的准入和线上不一样。
+**说明**：带 `ignore_eos=True` 的请求一定会写到上限，所以不打折，按 1.0 算。全部一次计入放不下时，SGLang 再按「剩余最少的先结束、结束就释放 KV」推演一遍，峰值放得下就收。单个请求的剩余输出按最多 4096 个算。
 
-（单个请求的剩余输出按最多 4096 个算。）池里能用的位置减去第一项，剩下的够放几个第二项，就收几个：
+池里能用的位置减去第一项，剩下的够放几个第二项，就收几个：
 
 ![同样的 KV 池还剩 8192 个位置，两边一次收几个新请求：vLLM 16 个，SGLang 在 ratio 0.7 时 1 个、0.098 时 4 个](/img/in-post/vllm-vs-sglang-admission.svg)
 
@@ -432,6 +422,14 @@ vLLM 收新请求只看输入放不放得下。SGLang 的 `PrefillAdder`（`mana
 - **vLLM 收 16 个**：500 个 token 占 8 块，8192 ÷ 512 = 16。26 个请求一起往下写，KV 迟早不够，到时再抢占。
 - **SGLang 收 1 个**：预留 10 × 800 × 0.7 = 5600，剩 8192 − 5600 = 2592，只够一个 1500。
 - **ratio 小了就敢多收**：降到 0.098 时只预留 784，剩 7408，够 4 个。
+
+同一个例子，全部请求都带 `ignore_eos` 时，一个也收不进来：
+
+1. 11 个请求一起往下写，在跑的 10 个先写完，各还要 800 + 1 个位置；
+2. 到那一刻，新请求也写了 801 个，再加上它的输入 500 个：11 × 801 + 500 = 9311；
+3. 9311 超过 8192，放不下，新请求继续等。
+
+压测脚本常开 `ignore_eos`，线上请求一般不开。同样的负载，压测里 SGLang 的并发会比线上低，拿压测结果推线上时要注意。
 
 `new_token_ratio` 会自己变（`scheduler_components/new_token_ratio_tracker.py`）：
 
@@ -462,6 +460,12 @@ Table: SGLang 的排队策略
 - **其他情况退回 `fcfs`**。开了 HiCache，或者用了 SWA、Mamba 这类缓存时，也是直接退回。
 - **同时开了优先级时**，按优先级排，只匹配前 128 个请求的前缀。
 
+第一种情况画出来是这样：
+
+![200 个请求排队时，lpm 只把队首 64 个按命中长度重排，后面 136 个保持到达顺序](/img/in-post/vllm-vs-sglang-bounded-lpm.svg)
+
+`q2`、`q5`、`q64` 共用一段 5000 个 token 的前缀，原来被别的请求隔开。排好以后三个连着走，这段前缀只算一次，也不会在中间被挤出去。
+
 ### 3. 抢占 vs 撤回
 
 decode 到一半，KV 不够了，两边都让一部分请求退出来，回 waiting 以后重算。抢占与撤回有什么不同？[^q3]
@@ -475,7 +479,11 @@ decode 到一半，KV 不够了，两边都让一部分请求退出来，回 wai
 
 Table: 抢占与撤回
 
-最后一行差得最多。撤回说明刚才估得太乐观，SGLang 把这个信息用到下一次收请求上：ratio 通常随之升高，多预留，少收几个。
+用同一批请求看两边各退掉谁：
+
+![12 个请求占满 KV 池：vLLM 弹出最晚来的 r12，SGLang 撤回输入最长、生成最少的 r11，并把 ratio 重新估计成 0.60](/img/in-post/vllm-vs-sglang-preempt-vs-retract.svg)
+
+表里最后一行差得最多。撤回说明刚才估得太乐观，SGLang 把这个信息用到下一次收请求上：ratio 通常随之升高，多预留，少收几个。
 
 被退出的请求都要重算，但不一定从零开始：前缀如果还在 KV cache 里（vLLM 的哈希表、SGLang 的基数树），照样能命中。
 
@@ -742,6 +750,15 @@ Table: GPU 执行层对照
 - **SGLang 的 batch 本来就分两种**，`EXTEND` 与 `DECODE` 各走各的 kernel 与 graph 配置，自然可以分别指定。
 - **vLLM 的一个 batch 里两种都有**，只能选一个 backend，由它在内部按每个请求的形态分路。
 
+拿 3 个正在 decode 的请求，加一个 100 token 的新请求来看：
+
+![r1、r2、r3 在 decode，来了 100 个 token 的 r4，接下来两轮两边各组成什么 batch、用哪张图、哪个 backend](/img/in-post/vllm-vs-sglang-same-step-batches.svg)
+
+**说明**：
+
+- **vLLM 的第 1 步**里有 103 个 token，含 prefill，用分段图；第 2 步是纯 decode，换成整图。选哪张图，看这个 batch 里有什么。
+- **SGLang 的两轮**在组 batch 时就分开了，各查自己那组配置。代价是第 1 轮里 r1、r2、r3 停了一轮。
+
 「有没有阶段」这一个选择，在调度层出现一次，在执行层又出现一次。
 
 ## 七、多卡
@@ -834,6 +851,12 @@ SGLang 把 PD 分离做成了 `disaggregation/` 下的完整模块，`--disaggre
 
 Table: SGLang 在 P、D 两侧的队列
 
+用[《PD 分离》](/prefill-decode-disaggregation.html)里 2050 token 的请求，把两侧放在同一条时间轴上：
+
+![early 策略下，一个 2050 token 的请求每一刻在 P、D 的哪条队列，两边各占多少 KV](/img/in-post/vllm-vs-sglang-pd-queues-timeline.svg)
+
+下图是两套系统的边界，左边 vLLM 的队列还是原来那一套，配对在外面：
+
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 260}}}%%
 %% 图：两套 PD 分离的边界：vLLM 以 KVConnector 钩子接入 Scheduler 与 ModelRunner、路由交给外部 proxy；SGLang 在 P、D 两侧各加两级队列，网关原生配对
@@ -910,6 +933,15 @@ Table: PD 分离对照
 
 Table: 多级缓存挂在哪里
 
+能力差不多，数据结构不同。一段 192 个 token 的前缀，后 128 个已经被挤出显存、CPU 里还有副本，取回时两边各改这些字段：
+
+![192 个 token 的前缀从 CPU 取回显存：vLLM 在块哈希表里登记新块，SGLang 填上树节点的 value](/img/in-post/vllm-vs-sglang-hierarchical-cache-fields.svg)
+
+**说明**：
+
+- **vLLM 是两张独立的表**，靠同一个块哈希对上。显存那张由 KVCacheManager 管，CPU 那张由 connector 管，所以换一个 connector，显存那边不用改。
+- **SGLang 是同一个节点上的两个字段**。匹配一次就知道哪段在显存、哪段在 CPU，不用再查第二张表；代价是每加一层存储，都要改树节点。
+
 > [!NOTE] SGLang 什么时候预取、什么时候写回
 >
 > 从 L3 预取，等到什么时候为止：`best_effort`、`wait_complete`、`timeout`（默认）。往外写：`write_through`（默认）、`write_through_selective`、`write_back`。见其 `docs/docs/advanced_features/hicache_design.mdx`。
@@ -977,7 +1009,7 @@ Table: 入口与生态对照
 
 | 变量 | 两边差在哪 | 对结果的影响 |
 |---|---|---|
-| 调度的默认值 | 一轮的 token 上限各按自己的显存档位定；SGLang 还会给未来的输出预留 KV（第四章） | 同一并发下，两边的 batch 形状不一样 |
+| 调度的默认值 | 一轮的 token 上限各按自己的显存档位定；SGLang 还会给未来的输出预留 KV，开不开 `ignore_eos` 预留的算法又不同（第四章） | 同一并发下，两边的 batch 形状不一样 |
 | prefix cache 的命中 | 64 个 token 一块 vs 单个 token；同时到达的请求能不能互相命中（第五章） | 第五章的例子里，要算的 token 数可以差一倍 |
 | attention backend | 默认值不一定相同：H100 上两边都是 FlashAttention 3；A100 上 vLLM 是 FlashAttention 2，SGLang 是 FlashInfer。都可以手动换（第六章） | backend 不同时，比的可能是 kernel，不是引擎 |
 | 给 KV 池留多少显存 | `gpu_memory_utilization` vs `mem_fraction_static`；CUDA Graph 录了哪些 batch size（第六章） | 最大并发不同 |
@@ -1036,13 +1068,39 @@ Table: 按工作负载的选择倾向
 
 ## 十二、本文小结
 
-本文把前面各篇的分析框架用到了第二个系统上，逐项的对照和来源见[第一章第 3 节](#3-同一个请求vllm-与-sglang-各怎么走)的表。三类来源要分开看：
+### 1. 逐项对照
+
+| 维度 | vLLM v0.35.0 | SGLang v1.0.1 | 差异的来源 |
+|---|---|---|---|
+| 出发点 | PagedAttention：KV 显存碎片 → 块 | RadixAttention：LM 程序的前缀复用 → 树 | 出发点 |
+| 调度器份数 | 1 份（EngineCore 进程） | 每个 TP / PP rank 1 份（各 Scheduler 进程） | 出发点 |
+| 调度与执行的关系 | 跨进程：`SchedulerOutput` 经共享内存队列发给 `WorkerProc` | 同进程：`ScheduleBatch` → `TpModelWorker` → `ModelRunner` | 调度器份数的推论 |
+| 调度主循环 | 一个 token 预算，running 先、waiting 后，无 prefill / decode 阶段 | 先组 prefill batch，否则 decode；`PrefillAdder` 收请求时预留未来的 KV | 出发点 |
+| 显存不够时 | 抢占：弹出 `running` 尾部请求，置 `PREEMPTED` 回 waiting 重算 | 撤回：`retract_decode()` 按策略挑请求回 waiting，并重新估计 `new_token_ratio` | 调度主循环的推论 |
+| KV 复用结构 | 块哈希表 `BlockPool.cached_block_hash_to_block`，块粒度（默认 64 token），`ref_cnt` 保护 | 基数树 `UnifiedRadixCache`，token 粒度（`page_size` 默认 1，可按页对齐），`lock_ref` 保护 | 出发点 |
+| KV 物理布局 | 每层 `[num_blocks, block_size, …]`，请求持 block table | 每层 `[pool_size, …]` 的 token 槽；`req_to_token` 矩阵记每请求每 token 的槽号 | 出发点 |
+| CPU / GPU 重叠 | `async_scheduling`：无冲突选项时默认开 | overlap scheduler：默认开（`FutureMap` 按 `req_pool_idx` 中转上一轮的 token） | 已基本趋同 |
+| attention backend | `Platform` 选一个 | 按显卡型号选；prefill / decode 可分别指定 | 调度主循环的推论 |
+| CUDA Graph | `FULL_AND_PIECEWISE`，与 `torch.compile` 配合 | decode / prefill 分别配置，`full` / `breakable` / `disabled` | 调度主循环的推论 |
+| 多卡 | TP / PP / EP / DP，EPLB，DBO；DP 是多个 EngineCore | TP / PP / EP / DP，EPLB，TBO；另有在 TP 组内划分的 DP attention | DP 的位置是调度器份数的推论，其余是时间差 |
+| PD 分离 | `KVConnector` 抽象（NIXL / LMCache / Mooncake / …），proxy 由外部提供 | `disaggregation/` 内置 P / D 两套队列，网关原生路由 | 定位 |
+| 多级 KV 缓存 | 走 connector，仓库自带 CPU 卸载和分层存储 | 长在基数树上：host 内存 L2，`mem_cache/storage/` L3 | 出发点（挂在哪），能力已趋同 |
+| 解码的扩展 | 投机解码、结构化输出、LoRA、多模态都有 | 都有，另有前端 DSL | 时间差；DSL 来自出发点 |
+| 网关 | 独立仓库：vLLM Router（Rust），或 llm-d 等外部项目 | `sgl-router`（Rust）在同一仓库 | 定位 |
+| 硬件 | 内置平台 + 外部插件 | 内置平台 + 外部插件 | 时间差，机制已趋同 |
+
+Table: 两套系统的一句话对照
+
+### 2. 三类来源要分开看
+
 
 - **出发点**决定的差异（块 vs 树、一份 vs N 份调度器、有没有 prefill / decode 阶段）短期不会变，选型时最该看它们是否匹配你的工作负载。
 - **定位**决定的差异（执行层 vs 带编排）会随两边的生态演化，但方向已经明确。
 - **时间差**决定的差异（谁先支持了某个模型、某种投机方法、某个硬件）最容易被下一个版本抹平，不值得作为长期选型依据。
 
-这个判断可以检验。SGLang 从 v0.5.18 到 v1.0.1、vLLM 从 v0.27.1 到 v0.35.0，中间隔了四个月，下面这些差异已经消失或变小：
+### 3. 四个月里哪些差异消失了
+
+上面的归类可以检验。SGLang 从 v0.5.18 到 v1.0.1、vLLM 从 v0.27.1 到 v0.35.0，中间隔了四个月，下面这些差异已经消失或变小：
 
 | 原来的差异 | 现在 | 属于哪一类 |
 |---|---|---|
